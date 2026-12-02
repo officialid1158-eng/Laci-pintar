@@ -20,7 +20,7 @@ class GeminiAiService {
         command: String,
         availableWallets: List<String>,
         defaultWallet: String
-    ): Result<TransactionEntity> = withContext(Dispatchers.Default) {
+    ): Result<List<TransactionEntity>> = withContext(Dispatchers.Default) {
         try {
             val cleanCommand = command.trim()
             if (cleanCommand.isBlank()) {
@@ -28,31 +28,69 @@ class GeminiAiService {
             }
 
             val lower = cleanCommand.lowercase(Locale.ROOT)
-
             val amountResult = extractAmount(lower)
             if (amountResult.amount <= 0L) {
-                return@withContext Result.failure(Exception("Nominal tidak terbaca jelas, contoh: beli mie 15rb pakai seabank"))
+                return@withContext Result.failure(Exception("Nominal tidak terbaca jelas, contoh: pindah dana 50rb dari atm pribadi ke seabank"))
             }
 
+            // Netralkan frasa umum "pindah dana" / "tarik dana" agar tidak bentrok dengan e-wallet DANA
+            val normalizedLower = lower
+                .replace("pindah dana", "pindah saldo")
+                .replace("pemindahan dana", "pindah saldo")
+                .replace("tarik dana", "tarik saldo")
+                .replace("kirim dana", "kirim saldo")
+
+            // Cek apakah ini perintah transfer / pindah saldo antar-dompet
+            val transferKeywords = listOf("pindah", "transfer", "tf ", "geser")
+            val isTransferIntent = transferKeywords.any { normalizedLower.contains(it) } &&
+                (normalizedLower.contains(" ke ") || normalizedLower.contains(" dari "))
+
+            if (isTransferIntent) {
+                val (sourceWallet, targetWallet) = detectTransferWallets(normalizedLower, availableWallets, defaultWallet)
+                if (targetWallet != null) {
+                    if (sourceWallet.equals(targetWallet, ignoreCase = true)) {
+                        return@withContext Result.failure(Exception("Dompet asal dan tujuan tidak boleh sama ($sourceWallet)."))
+                    }
+                    val outTx = TransactionEntity(
+                        title = "Transfer ke $targetWallet",
+                        amount = amountResult.amount,
+                        type = "EXPENSE",
+                        category = "Transfer",
+                        walletName = sourceWallet
+                    )
+                    val inTx = TransactionEntity(
+                        title = "Transfer dari $sourceWallet",
+                        amount = amountResult.amount,
+                        type = "INCOME",
+                        category = "Transfer",
+                        walletName = targetWallet
+                    )
+                    return@withContext Result.success(listOf(outTx, inTx))
+                }
+            }
+
+            // Transaksi tunggal biasa (Pemasukan / Pengeluaran)
             val incomeKeywords = listOf(
                 "terima", "diterima", "gaji", "uang saku", "saku",
                 "dikasih", "masuk", "pemasukan", "bonus", "hadiah",
                 "refund", "cashback", "dapat", "dapet"
             )
-            val isIncome = incomeKeywords.any { lower.contains(it) }
+            val isIncome = incomeKeywords.any { normalizedLower.contains(it) }
             val type = if (isIncome) "INCOME" else "EXPENSE"
 
-            val detectedWallet = detectWallet(lower, availableWallets, defaultWallet)
-            val category = detectCategory(lower, isIncome)
+            val detectedWallet = matchWalletName(normalizedLower, availableWallets) ?: defaultWallet
+            val category = detectCategory(normalizedLower, isIncome)
             val title = buildTitle(cleanCommand, amountResult.matchedToken, availableWallets)
 
             Result.success(
-                TransactionEntity(
-                    title = title,
-                    amount = amountResult.amount,
-                    type = type,
-                    category = category,
-                    walletName = detectedWallet
+                listOf(
+                    TransactionEntity(
+                        title = title,
+                        amount = amountResult.amount,
+                        type = type,
+                        category = category,
+                        walletName = detectedWallet
+                    )
                 )
             )
         } catch (e: Exception) {
@@ -106,6 +144,35 @@ class GeminiAiService {
         }
     }
 
+    private fun detectTransferWallets(
+        normalizedLower: String,
+        availableWallets: List<String>,
+        defaultWallet: String
+    ): Pair<String, String?> {
+        val afterKe = normalizedLower.substringAfter(" ke ", "")
+        val targetWallet = if (afterKe.isNotBlank()) matchWalletName(afterKe, availableWallets) else null
+
+        val afterDari = normalizedLower.substringAfter(" dari ", "")
+        val sourceSegment = if (afterDari.isNotBlank()) afterDari.substringBefore(" ke ") else normalizedLower.substringBefore(" ke ")
+        val sourceWallet = matchWalletName(sourceSegment, availableWallets) ?: defaultWallet
+
+        return Pair(sourceWallet, targetWallet)
+    }
+
+    private fun matchWalletName(segment: String, availableWallets: List<String>): String? {
+        val sortedWallets = availableWallets.sortedByDescending { it.length }
+        for (wallet in sortedWallets) {
+            if (segment.contains(wallet.lowercase(Locale.ROOT))) return wallet
+        }
+        if (segment.contains("tunai") || segment.contains("cash")) {
+            sortedWallets.firstOrNull { it.lowercase(Locale.ROOT).contains("tunai") }?.let { return it }
+        }
+        if (segment.contains("atm") || segment.contains("bank") || segment.contains("debit")) {
+            sortedWallets.firstOrNull { it.lowercase(Locale.ROOT).contains("atm") }?.let { return it }
+        }
+        return null
+    }
+
     private data class AmountMatch(val amount: Long, val matchedToken: String)
 
     private fun extractAmount(text: String): AmountMatch {
@@ -132,24 +199,6 @@ class GeminiAiService {
         }
 
         return AmountMatch(0L, "")
-    }
-
-    private fun detectWallet(
-        lowerText: String,
-        availableWallets: List<String>,
-        defaultWallet: String
-    ): String {
-        for (wallet in availableWallets) {
-            val wLower = wallet.lowercase(Locale.ROOT)
-            if (lowerText.contains(wLower)) return wallet
-        }
-        if (lowerText.contains("tunai") || lowerText.contains("cash")) {
-            availableWallets.firstOrNull { it.lowercase(Locale.ROOT).contains("tunai") }?.let { return it }
-        }
-        if (lowerText.contains("atm") || lowerText.contains("bank") || lowerText.contains("debit")) {
-            availableWallets.firstOrNull { it.lowercase(Locale.ROOT).contains("atm") }?.let { return it }
-        }
-        return defaultWallet
     }
 
     private fun detectCategory(lowerText: String, isIncome: Boolean): String {
