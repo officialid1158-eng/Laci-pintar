@@ -95,7 +95,7 @@ class GeminiAiService {
                 )
 
             val url =
-                "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey.trim()}"
+                "https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${apiKey.trim()}"
             val request = Request.Builder()
                 .url(url)
                 .post(requestBodyJson.toString().toRequestBody("application/json".toMediaType()))
