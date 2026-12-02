@@ -1,150 +1,263 @@
 package com.fadhid.lacipintar.ai
 
 import android.graphics.Bitmap
-import android.util.Base64
 import com.fadhid.lacipintar.data.TransactionEntity
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
-import org.json.JSONArray
-import org.json.JSONObject
-import java.io.ByteArrayOutputStream
-import java.util.concurrent.TimeUnit
+import java.util.Locale
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlin.math.roundToLong
 
 class GeminiAiService {
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .build()
 
     suspend fun parseTextCommand(
         apiKey: String,
         command: String,
         availableWallets: List<String>,
         defaultWallet: String
-    ): Result<TransactionEntity> {
-        val walletListStr = availableWallets.joinToString(", ")
-        val prompt = """
-            Ekstrak data transaksi keuangan dari kalimat bahasa Indonesia berikut menjadi JSON valid.
-            Kalimat: "$command"
-            Daftar dompet/rekening pengguna yang tersedia: [$walletListStr]
-            Dompet default saat ini: "$defaultWallet"
+    ): Result<TransactionEntity> = withContext(Dispatchers.Default) {
+        try {
+            val cleanCommand = command.trim()
+            if (cleanCommand.isBlank()) {
+                return@withContext Result.failure(Exception("Perintah transaksi tidak boleh kosong."))
+            }
 
-            Aturan JSON:
-            - "type": "INCOME" (jika pemasukan/gaji/uang saku/dikasih) atau "EXPENSE" (jika pengeluaran/beli/bayar).
-            - "amount": angka bulat Rupiah tanpa titik/koma (contoh: 18000).
-            - "category": pilih satu dari ["Makanan & Minuman", "Belanja Supermarket", "Transportasi", "Tagihan", "Tabungan", "Pemasukan", "Lainnya"].
-            - "title": ringkasan singkat transaksi maksimal 4 kata.
-            - "walletName": pilih nama dompet yang paling cocok dari daftar dompet pengguna jika disebutkan di kalimat (misal DANA, ShopeePay, SeaBank, ATM, Tunai). Jika tidak disebutkan, isi persis dengan "$defaultWallet".
-        """.trimIndent()
+            val lower = cleanCommand.lowercase(Locale.ROOT)
 
-        return callGemini(apiKey, prompt, null, defaultWallet)
+            val amountResult = extractAmount(lower)
+            if (amountResult.amount <= 0L) {
+                return@withContext Result.failure(Exception("Nominal tidak terbaca jelas, contoh: beli mie 15rb pakai seabank"))
+            }
+
+            val incomeKeywords = listOf(
+                "terima", "diterima", "gaji", "uang saku", "saku",
+                "dikasih", "masuk", "pemasukan", "bonus", "hadiah",
+                "refund", "cashback", "dapat", "dapet"
+            )
+            val isIncome = incomeKeywords.any { lower.contains(it) }
+            val type = if (isIncome) "INCOME" else "EXPENSE"
+
+            val detectedWallet = detectWallet(lower, availableWallets, defaultWallet)
+            val category = detectCategory(lower, isIncome)
+            val title = buildTitle(cleanCommand, amountResult.matchedToken, availableWallets)
+
+            Result.success(
+                TransactionEntity(
+                    title = title,
+                    amount = amountResult.amount,
+                    type = type,
+                    category = category,
+                    walletName = detectedWallet
+                )
+            )
+        } catch (e: Exception) {
+            Result.failure(Exception("Gagal memproses teks: ${e.message}"))
+        }
     }
 
     suspend fun parseReceiptImage(
         apiKey: String,
         bitmap: Bitmap,
         defaultWallet: String
-    ): Result<TransactionEntity> {
-        val prompt = """
-            Baca foto struk belanja ini dan ekstrak ke dalam JSON valid:
-            - "type": "EXPENSE"
-            - "amount": total akhir pembayaran (Grand Total) dalam angka bulat Rupiah tanpa titik/koma.
-            - "category": "Belanja Supermarket"
-            - "title": nama toko + 1-2 barang utama (contoh: "Indomaret - Susu & Roti").
-            - "walletName": "$defaultWallet"
-        """.trimIndent()
-
-        return callGemini(apiKey, prompt, bitmap, defaultWallet)
-    }
-
-    private suspend fun callGemini(
-        apiKey: String,
-        prompt: String,
-        bitmap: Bitmap?,
-        defaultWallet: String
-    ): Result<TransactionEntity> = withContext(Dispatchers.IO) {
+    ): Result<TransactionEntity> = withContext(Dispatchers.Default) {
         try {
-            if (apiKey.isBlank()) {
-                return@withContext Result.failure(Exception("API Key Gemini belum diisi di menu Pengaturan."))
+            val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+            val image = InputImage.fromBitmap(bitmap, 0)
+            val visionText = suspendCancellableCoroutine<String> { cont ->
+                recognizer.process(image)
+                    .addOnSuccessListener { result ->
+                        if (cont.isActive) cont.resume(result.text)
+                    }
+                    .addOnFailureListener { e ->
+                        if (cont.isActive) cont.resumeWithException(e)
+                    }
             }
 
-            val partsArray = JSONArray().apply {
-                put(JSONObject().put("text", prompt))
-                if (bitmap != null) {
-                    val base64Image = bitmapToBase64(bitmap)
-                    put(
-                        JSONObject().put(
-                            "inline_data",
-                            JSONObject()
-                                .put("mime_type", "image/jpeg")
-                                .put("data", base64Image)
-                        )
-                    )
-                }
+            if (visionText.isBlank()) {
+                return@withContext Result.failure(Exception("Teks pada struk tidak terbaca. Pastikan foto jelas dan terang."))
             }
 
-            val requestBodyJson = JSONObject()
-                .put("contents", JSONArray().put(JSONObject().put("parts", partsArray)))
-                .put(
-                    "generationConfig",
-                    JSONObject().put("responseMimeType", "application/json")
+            val lines = visionText.lines().map { it.trim() }.filter { it.isNotBlank() }
+            val totalAmount = extractReceiptTotal(lines)
+
+            if (totalAmount <= 0L) {
+                return@withContext Result.failure(Exception("Total belanja pada struk tidak ditemukan."))
+            }
+
+            val storeName = detectStoreName(lines)
+            val title = if (storeName.isNotBlank()) "$storeName - Belanja" else "Scan Struk Belanja"
+
+            Result.success(
+                TransactionEntity(
+                    title = title,
+                    amount = totalAmount,
+                    type = "EXPENSE",
+                    category = "Belanja Supermarket",
+                    walletName = defaultWallet
                 )
-
-val url =
-        "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey.trim()}"
-    val request = Request.Builder()
-        .url(url)
-        .post(requestBodyJson.toString().toRequestBody("application/json".toMediaType()))
-        .build()
-
-    client.newCall(request).execute().use { response ->
-        val bodyStr = response.body?.string().orEmpty()
-        if (!response.isSuccessful) {
-            return@withContext Result.failure(Exception("Gagal terhubung ke AI (${response.code}): $bodyStr"))
-        }
-        
-                val root = JSONObject(bodyStr)
-                val rawText = root.getJSONArray("candidates")
-                    .getJSONObject(0)
-                    .getJSONObject("content")
-                    .getJSONArray("parts")
-                    .getJSONObject(0)
-                    .getString("text")
-
-                val parsed = JSONObject(rawText)
-                val detectedWallet = parsed.optString("walletName", defaultWallet).ifBlank { defaultWallet }
-                val entity = TransactionEntity(
-                    title = parsed.optString("title", "Transaksi AI"),
-                    amount = parsed.optLong("amount", 0L),
-                    type = parsed.optString("type", "EXPENSE"),
-                    category = parsed.optString("category", "Lainnya"),
-                    walletName = detectedWallet
-                )
-
-                if (entity.amount <= 0L) {
-                    Result.failure(Exception("Nominal tidak terbaca jelas, coba ulangi."))
-                } else {
-                    Result.success(entity)
-                }
-            }
+            )
         } catch (e: Exception) {
-            Result.failure(e)
+            Result.failure(Exception("Gagal memindai struk: ${e.message}"))
         }
     }
 
-    private fun bitmapToBase64(bitmap: Bitmap): String {
-        val scaled = Bitmap.createScaledBitmap(
-            bitmap,
-            1024,
-            (1024f * bitmap.height / bitmap.width).toInt().coerceAtLeast(1),
-            true
+    private data class AmountMatch(val amount: Long, val matchedToken: String)
+
+    private fun extractAmount(text: String): AmountMatch {
+        val unitRegex = Regex("""(?:rp\.?\s*)?(\d+(?:[.,]\d+)?)\s*(jt|juta|rb|ribu|k)\b""")
+        val unitMatch = unitRegex.find(text)
+        if (unitMatch != null) {
+            val numRaw = unitMatch.groupValues[1].replace(',', '.')
+            val unit = unitMatch.groupValues[2]
+            val number = numRaw.toDoubleOrNull() ?: 0.0
+            val multiplier = when (unit) {
+                "jt", "juta" -> 1_000_000.0
+                "rb", "ribu", "k" -> 1_000.0
+                else -> 1.0
+            }
+            return AmountMatch((number * multiplier).roundToLong(), unitMatch.value)
+        }
+
+        val plainRegex = Regex("""(?:rp\.?\s*)?(\d{1,3}(?:[.,]\d{3})+|\d{3,})""")
+        val plainMatch = plainRegex.find(text)
+        if (plainMatch != null) {
+            val digitsOnly = plainMatch.groupValues[1].replace(".", "").replace(",", "")
+            val value = digitsOnly.toLongOrNull() ?: 0L
+            return AmountMatch(value, plainMatch.value)
+        }
+
+        return AmountMatch(0L, "")
+    }
+
+    private fun detectWallet(
+        lowerText: String,
+        availableWallets: List<String>,
+        defaultWallet: String
+    ): String {
+        for (wallet in availableWallets) {
+            val wLower = wallet.lowercase(Locale.ROOT)
+            if (lowerText.contains(wLower)) return wallet
+        }
+        if (lowerText.contains("tunai") || lowerText.contains("cash")) {
+            availableWallets.firstOrNull { it.lowercase(Locale.ROOT).contains("tunai") }?.let { return it }
+        }
+        if (lowerText.contains("atm") || lowerText.contains("bank") || lowerText.contains("debit")) {
+            availableWallets.firstOrNull { it.lowercase(Locale.ROOT).contains("atm") }?.let { return it }
+        }
+        return defaultWallet
+    }
+
+    private fun detectCategory(lowerText: String, isIncome: Boolean): String {
+        if (listOf("tabung", "nabung", "tabungan", "emas", "investasi").any { lowerText.contains(it) }) {
+            return "Tabungan"
+        }
+        if (isIncome) return "Pemasukan"
+
+        val foodKeywords = listOf(
+            "mie", "mi ", "makan", "bakso", "soto", "nasi", "ayam", "kopi",
+            "es ", "teh", "minum", "jajan", "snack", "roti", "geprek", "pecel",
+            "sate", "warteg", "kantin", "cafe", "boba", "matcha", "sarapan", "gorengan"
         )
-        val outputStream = ByteArrayOutputStream()
-        scaled.compress(Bitmap.CompressFormat.JPEG, 80, outputStream)
-        return Base64.encodeToString(outputStream.toByteArray(), Base64.NO_WRAP)
+        if (foodKeywords.any { lowerText.contains(it) }) return "Makanan & Minuman"
+
+        val transportKeywords = listOf(
+            "bensin", "pertalite", "pertamax", "parkir", "ojek", "gojek",
+            "grab", "maxim", "bus", "bis", "kereta", "tol", "servis", "oli", "ongkir"
+        )
+        if (transportKeywords.any { lowerText.contains(it) }) return "Transportasi"
+
+        val martKeywords = listOf(
+            "indomaret", "alfamart", "alfamidi", "supermarket", "minimarket",
+            "sabun", "shampo", "odol", "tisu", "detergen", "sembako", "beras", "galon", "belanja"
+        )
+        if (martKeywords.any { lowerText.contains(it) }) return "Belanja Supermarket"
+
+        val billKeywords = listOf(
+            "pulsa", "kuota", "paket data", "listrik", "token", "pln",
+            "pdam", "wifi", "internet", "cicilan", "tagihan", "kos", "spp", "ukt"
+        )
+        if (billKeywords.any { lowerText.contains(it) }) return "Tagihan"
+
+        return "Lainnya"
+    }
+
+    private fun buildTitle(
+        originalCommand: String,
+        amountToken: String,
+        availableWallets: List<String>
+    ): String {
+        var cleaned = originalCommand
+        if (amountToken.isNotBlank()) {
+            cleaned = cleaned.replace(amountToken, "", ignoreCase = true)
+        }
+
+        val walletNames = availableWallets + listOf("tunai", "cash", "atm", "seabank", "dana", "shopeepay")
+        for (w in walletNames) {
+            cleaned = cleaned.replace(
+                Regex("""\b(?:pakai|pake|via|dari|ke|di|lewat|menggunakan)?\s*${Regex.escape(w)}\b""", RegexOption.IGNORE_CASE),
+                ""
+            )
+        }
+
+        val words = cleaned
+            .replace(Regex("""[^\p{L}\p{N}\s-]"""), " ")
+            .trim()
+            .split(Regex("""\s+"""))
+            .filter { it.isNotBlank() }
+            .take(4)
+
+        if (words.isEmpty()) return "Transaksi"
+
+        val joined = words.joinToString(" ")
+        return joined.replaceFirstChar {
+            if (it.isLowerCase()) it.titlecase(Locale.ROOT) else it.toString()
+        }
+    }
+
+    private fun extractReceiptTotal(lines: List<String>): Long {
+        val priorityKeywords = listOf("grand total", "total bayar", "total belanja", "total")
+        val ignoreKeywords = listOf("subtotal", "sub total", "tunai", "kembali", "kembalian", "cash", "ppn", "diskon")
+
+        for (keyword in priorityKeywords) {
+            for (i in lines.indices) {
+                val lineLower = lines[i].lowercase(Locale.ROOT)
+                if (lineLower.contains(keyword) && ignoreKeywords.none { lineLower.contains(it) }) {
+                    val amountOnLine = extractLargestNumberInLine(lines[i])
+                    if (amountOnLine >= 100L) return amountOnLine
+
+                    if (i + 1 < lines.size) {
+                        val amountNextLine = extractLargestNumberInLine(lines[i + 1])
+                        if (amountNextLine >= 100L) return amountNextLine
+                    }
+                }
+            }
+        }
+
+        return lines.mapNotNull { line ->
+            val lower = line.lowercase(Locale.ROOT)
+            if (ignoreKeywords.any { lower.contains(it) }) null
+            else extractLargestNumberInLine(line).takeIf { it in 100L..100_000_000L }
+        }.maxOrNull() ?: 0L
+    }
+
+    private fun extractLargestNumberInLine(line: String): Long {
+        val regex = Regex("""\d{1,3}(?:[.,]\d{3})+|\d{3,}""")
+        return regex.findAll(line)
+            .mapNotNull { it.value.replace(".", "").replace(",", "").toLongOrNull() }
+            .maxOrNull() ?: 0L
+    }
+
+    private fun detectStoreName(lines: List<String>): String {
+        val knownStores = listOf("Indomaret", "Alfamart", "Alfamidi", "Superindo", "Hypermart", "Lawson", "FamilyMart")
+        for (line in lines.take(6)) {
+            knownStores.firstOrNull { line.contains(it, ignoreCase = true) }?.let { return it }
+        }
+        val firstLine = lines.firstOrNull { it.any { ch -> ch.isLetter() } } ?: return ""
+        return firstLine.take(20).trim()
     }
 }
