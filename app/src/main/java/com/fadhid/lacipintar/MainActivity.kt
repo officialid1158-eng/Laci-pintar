@@ -247,9 +247,15 @@ fun LaciPintarApp() {
                         val walletNames = wallets.map { it.name }
                         val result = aiService.parseTextCommand("", promptToSend, walletNames, selectedWalletName)
                         isLoading = false
-                        result.onSuccess { entity ->
-                            recordTransactionWithWallet(entity)
-                            Toast.makeText(context, "Tercatat (${entity.walletName}): ${entity.title}", Toast.LENGTH_SHORT).show()
+                        result.onSuccess { entities ->
+                            entities.forEach { recordTransactionWithWallet(it) }
+                            val msg = if (entities.size > 1) {
+                                "Transfer ${formatRupiah(entities.first().amount)}: ${entities[0].walletName} → ${entities[1].walletName}"
+                            } else {
+                                val entity = entities.first()
+                                "Tercatat (${entity.walletName}): ${entity.title}"
+                            }
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                         }.onFailure {
                             Toast.makeText(context, it.message ?: "Gagal memproses", Toast.LENGTH_LONG).show()
                         }
@@ -357,8 +363,8 @@ fun HomeAiTab(
     onDeleteTransaction: (TransactionEntity) -> Unit
 ) {
     val totalWalletBalance = wallets.sumOf { it.balance }
-    val totalIncome = transactions.filter { it.type == "INCOME" }.sumOf { it.amount }
-    val totalExpense = transactions.filter { it.type == "EXPENSE" }.sumOf { it.amount }
+    val totalIncome = transactions.filter { it.type == "INCOME" && it.category != "Transfer" }.sumOf { it.amount }
+    val totalExpense = transactions.filter { it.type == "EXPENSE" && it.category != "Transfer" }.sumOf { it.amount }
     val expenseRatio = if (totalIncome > 0) (totalExpense.toFloat() / totalIncome.toFloat()).coerceIn(0f, 1f) else 0f
 
     LazyColumn(
