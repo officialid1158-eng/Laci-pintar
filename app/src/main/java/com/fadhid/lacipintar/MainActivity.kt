@@ -76,10 +76,8 @@ fun LaciPintarApp() {
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var selectedWalletName by remember { mutableStateOf("Uang Tunai") }
-    var apiKey by remember { mutableStateOf(prefs.getString("gemini_api_key", "") ?: "") }
     var commandText by remember { mutableStateOf("") }
     var isLoading by remember { mutableStateOf(false) }
-    var showApiKeyDialog by remember { mutableStateOf(apiKey.isBlank()) }
     var showDeveloperDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
@@ -149,7 +147,7 @@ fun LaciPintarApp() {
         if (bitmap != null) {
             scope.launch {
                 isLoading = true
-                val result = aiService.parseReceiptImage(apiKey, bitmap, selectedWalletName)
+                val result = aiService.parseReceiptImage("", bitmap, selectedWalletName)
                 isLoading = false
                 result.onSuccess { entity ->
                     recordTransactionWithWallet(entity)
@@ -176,7 +174,7 @@ fun LaciPintarApp() {
                     @Suppress("DEPRECATION")
                     MediaStore.Images.Media.getBitmap(context.contentResolver, uri)
                 }
-                val result = aiService.parseReceiptImage(apiKey, bitmap, selectedWalletName)
+                val result = aiService.parseReceiptImage("", bitmap, selectedWalletName)
                 isLoading = false
                 result.onSuccess { entity ->
                     recordTransactionWithWallet(entity)
@@ -195,16 +193,13 @@ fun LaciPintarApp() {
                     Column {
                         Text(DeveloperInfo.APP_NAME, fontWeight = FontWeight.Bold)
                         Text(
-                            "Smart Cashflow, E-Wallet & Savings AI",
+                            "Smart Offline Cashflow, E-Wallet & Savings",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 },
                 actions = {
-                    IconButton(onClick = { showApiKeyDialog = true }) {
-                        Icon(Icons.Rounded.Key, contentDescription = "Atur API Key AI")
-                    }
                     IconButton(onClick = { showDeveloperDialog = true }) {
                         Icon(Icons.Rounded.Info, contentDescription = "Tentang Developer")
                     }
@@ -217,7 +212,7 @@ fun LaciPintarApp() {
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0 },
                     icon = { Icon(Icons.Rounded.Home, contentDescription = null) },
-                    label = { Text("Beranda AI") }
+                    label = { Text("Beranda") }
                 )
                 NavigationBarItem(
                     selected = selectedTab == 1,
@@ -250,7 +245,7 @@ fun LaciPintarApp() {
                     scope.launch {
                         isLoading = true
                         val walletNames = wallets.map { it.name }
-                        val result = aiService.parseTextCommand(apiKey, promptToSend, walletNames, selectedWalletName)
+                        val result = aiService.parseTextCommand("", promptToSend, walletNames, selectedWalletName)
                         isLoading = false
                         result.onSuccess { entity ->
                             recordTransactionWithWallet(entity)
@@ -336,37 +331,6 @@ fun LaciPintarApp() {
                 }
             )
         }
-    }
-
-    if (showApiKeyDialog) {
-        var tempKey by remember { mutableStateOf(apiKey) }
-        AlertDialog(
-            onDismissRequest = { if (apiKey.isNotBlank()) showApiKeyDialog = false },
-            title = { Text("Konfigurasi AI Gratis") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        "Masukkan API Key gratis dari Google AI Studio (aistudio.google.com) agar fitur Scan Struk & Perintah AI berjalan 100% gratis.",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    OutlinedTextField(
-                        value = tempKey,
-                        onValueChange = { tempKey = it },
-                        label = { Text("Gemini API Key") },
-                        singleLine = true
-                    )
-                }
-            },
-            confirmButton = {
-                Button(onClick = {
-                    apiKey = tempKey.trim()
-                    prefs.edit().putString("gemini_api_key", apiKey).apply()
-                    showApiKeyDialog = false
-                }) {
-                    Text("Simpan")
-                }
-            }
-        )
     }
 
     if (showDeveloperDialog) {
@@ -489,7 +453,7 @@ fun HomeAiTab(
                 onValueChange = onCommandChange,
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
-                label = { Text("Perintah AI (cth: beli makan 15rb pakai DANA)") },
+                label = { Text("Catat Cepat (cth: beli makan 15rb pakai DANA)") },
                 trailingIcon = {
                     IconButton(
                         enabled = commandText.isNotBlank() && !isLoading,
