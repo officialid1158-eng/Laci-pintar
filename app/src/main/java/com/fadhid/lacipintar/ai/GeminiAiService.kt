@@ -94,19 +94,19 @@ class GeminiAiService {
                     JSONObject().put("responseMimeType", "application/json")
                 )
 
-            val url =
-                "https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${apiKey.trim()}"
-            val request = Request.Builder()
-                .url(url)
-                .post(requestBodyJson.toString().toRequestBody("application/json".toMediaType()))
-                .build()
+val url =
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey.trim()}"
+    val request = Request.Builder()
+        .url(url)
+        .post(requestBodyJson.toString().toRequestBody("application/json".toMediaType()))
+        .build()
 
-            client.newCall(request).execute().use { response ->
-                val bodyStr = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    return@withContext Result.failure(Exception("Gagal terhubung ke AI (${response.code})"))
-                }
-
+    client.newCall(request).execute().use { response ->
+        val bodyStr = response.body?.string().orEmpty()
+        if (!response.isSuccessful) {
+            return@withContext Result.failure(Exception("Gagal terhubung ke AI (${response.code}): $bodyStr"))
+        }
+        
                 val root = JSONObject(bodyStr)
                 val rawText = root.getJSONArray("candidates")
                     .getJSONObject(0)
