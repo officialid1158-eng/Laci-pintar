@@ -2,6 +2,8 @@ package com.fadhid.lacipintar.data
 
 import android.content.Context
 import androidx.room.*
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Entity(tableName = "transactions")
@@ -29,7 +31,9 @@ data class SavingsGoalEntity(
     val title: String,
     val targetAmount: Long,
     val currentAmount: Long,
-    val reminderEnabled: Boolean = true
+    val reminderEnabled: Boolean = true,
+    val reminderIntervalDays: Int = 1, // 1 = Harian, 7 = Mingguan, 30 = Bulanan, atau custom X hari
+    val lastRemindedAt: Long = 0L
 )
 
 @Dao
@@ -79,13 +83,13 @@ interface SavingsGoalDao {
     @Delete
     suspend fun deleteGoal(goal: SavingsGoalEntity)
 
-    @Query("SELECT COUNT(*) FROM savings_goals WHERE reminderEnabled = 1 AND currentAmount < targetAmount")
-    suspend fun countActiveReminders(): Int
+    @Query("SELECT * FROM savings_goals WHERE reminderEnabled = 1 AND currentAmount < targetAmount")
+    suspend fun getActiveReminderGoals(): List<SavingsGoalEntity>
 }
 
 @Database(
     entities = [TransactionEntity::class, WalletEntity::class, SavingsGoalEntity::class],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -97,6 +101,13 @@ abstract class AppDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE savings_goals ADD COLUMN reminderIntervalDays INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE savings_goals ADD COLUMN lastRemindedAt INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -104,6 +115,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "lacipintar_db"
                 )
+                    .addMigrations(MIGRATION_1_2)
                     .fallbackToDestructiveMigration(true)
                     .build()
                     .also { INSTANCE = it }
