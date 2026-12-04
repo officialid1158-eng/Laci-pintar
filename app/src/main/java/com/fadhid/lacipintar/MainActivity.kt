@@ -1,6 +1,7 @@
 package com.fadhid.lacipintar
 
 import android.Manifest
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.graphics.ImageDecoder
@@ -8,6 +9,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
+import android.speech.RecognizerIntent
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -141,6 +143,55 @@ fun LaciPintarApp() {
         }
     }
 
+    fun executeTextCommand(rawCommand: String, fromVoice: Boolean = false) {
+        val trimmed = rawCommand.trim()
+        if (trimmed.isBlank()) return
+
+        if (fromVoice) {
+            commandText = trimmed
+        } else {
+            commandText = ""
+        }
+
+        scope.launch {
+            isLoading = true
+            val walletNames = wallets.map { it.name }
+            val result = aiService.parseTextCommand("", trimmed, walletNames, selectedWalletName)
+            isLoading = false
+            result.onSuccess { entities ->
+                commandText = ""
+                entities.forEach { recordTransactionWithWallet(it) }
+                val prefix = if (fromVoice) "Suara tercatat" else "Tercatat"
+                val msg = if (entities.size > 1) {
+                    "Transfer ${formatRupiah(entities.first().amount)}: ${entities[0].walletName} → ${entities[1].walletName}"
+                } else {
+                    val entity = entities.first()
+                    "$prefix (${entity.walletName}): ${entity.title}"
+                }
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            }.onFailure {
+                val errMsg = if (fromVoice) {
+                    "Terdengar: \"$trimmed\" — ${it.message ?: "Gagal memproses"}"
+                } else {
+                    it.message ?: "Gagal memproses"
+                }
+                Toast.makeText(context, errMsg, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    val voiceLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { activityResult ->
+        if (activityResult.resultCode == Activity.RESULT_OK) {
+            val spokenList = activityResult.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+            val spokenText = spokenList?.firstOrNull()?.trim().orEmpty()
+            if (spokenText.isNotBlank()) {
+                executeTextCommand(spokenText, fromVoice = true)
+            }
+        }
+    }
+
     val cameraLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.TakePicturePreview()
     ) { bitmap ->
@@ -239,26 +290,17 @@ fun LaciPintarApp() {
                 commandText = commandText,
                 onCommandChange = { commandText = it },
                 isLoading = isLoading,
-                onSendCommand = {
-                    val promptToSend = commandText
-                    commandText = ""
-                    scope.launch {
-                        isLoading = true
-                        val walletNames = wallets.map { it.name }
-                        val result = aiService.parseTextCommand("", promptToSend, walletNames, selectedWalletName)
-                        isLoading = false
-                        result.onSuccess { entities ->
-                            entities.forEach { recordTransactionWithWallet(it) }
-                            val msg = if (entities.size > 1) {
-                                "Transfer ${formatRupiah(entities.first().amount)}: ${entities[0].walletName} → ${entities[1].walletName}"
-                            } else {
-                                val entity = entities.first()
-                                "Tercatat (${entity.walletName}): ${entity.title}"
-                            }
-                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                        }.onFailure {
-                            Toast.makeText(context, it.message ?: "Gagal memproses", Toast.LENGTH_LONG).show()
-                        }
+                onSendCommand = { executeTextCommand(commandText, fromVoice = false) },
+                onVoiceCommand = {
+                    val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                        putExtra(RecognizerIntent.EXTRA_LANGUAGE, "id-ID")
+                        putExtra(RecognizerIntent.EXTRA_PROMPT, "Ucapkan transaksi, cth: beli makan 15 ribu pakai DANA")
+                    }
+                    try {
+                        voiceLauncher.launch(intent)
+                    } catch (e: Exception) {
+                        Toast.makeText(context, "Input suara tidak didukung di perangkat ini", Toast.LENGTH_SHORT).show()
                     }
                 },
                 onScanCamera = { cameraLauncher.launch(null) },
@@ -381,6 +423,7 @@ fun HomeAiTab(
     onCommandChange: (String) -> Unit,
     isLoading: Boolean,
     onSendCommand: () -> Unit,
+    onVoiceCommand: () -> Unit,
     onScanCamera: () -> Unit,
     onPickGallery: () -> Unit,
     onDeleteTransaction: (TransactionEntity) -> Unit
@@ -477,21 +520,39 @@ fun HomeAiTab(
         }
 
         item {
-            OutlinedTextField(
-                value = commandText,
-                onValueChange = onCommandChange,
+            Row(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                label = { Text("Catat Cepat (cth: beli makan 15rb pakai DANA)") },
-                trailingIcon = {
-                    IconButton(
-                        enabled = commandText.isNotBlank() && !isLoading,
-                        onClick = onSendCommand
-                    ) {
-                        Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Kirim Perintah")
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = commandText,
+                    onValueChange = onCommandChange,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(16.dp),
+                    label = { Text("Catat Cepat (ketik / tekan mik)") },
+                    trailingIcon = {
+                        IconButton(
+                            enabled = commandText.isNotBlank() && !isLoading,
+                            onClick = onSendCommand
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Kirim Perintah")
+                        }
                     }
+                )
+                FilledIconButton(
+                    onClick = onVoiceCommand,
+                    enabled = !isLoading,
+                    modifier = Modifier.size(56.dp),
+                    shape = RoundedCornerShape(16.dp)
+                ) {
+                    Icon(
+                        Icons.Rounded.Mic,
+                        contentDescription = "Perintah Suara",
+                        modifier = Modifier.size(26.dp)
+                    )
                 }
-            )
+            }
         }
 
         item {
@@ -832,7 +893,7 @@ fun SavingsTab(
         var title by remember { mutableStateOf("") }
         var targetStr by remember { mutableStateOf("") }
         var reminderEnabled by remember { mutableStateOf(true) }
-        var selectedMode by remember { mutableIntStateOf(1) } // 1 = Harian, 7 = Mingguan, 30 = Bulanan, -1 = Custom
+        var selectedMode by remember { mutableIntStateOf(1) }
         var customDaysStr by remember { mutableStateOf("3") }
 
         val finalIntervalDays = if (selectedMode == -1) {
