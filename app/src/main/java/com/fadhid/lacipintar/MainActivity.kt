@@ -293,14 +293,16 @@ fun LaciPintarApp() {
                 modifier = Modifier.padding(innerPadding),
                 goals = savingsGoals,
                 wallets = wallets,
-                onCreateGoal = { title, target, reminder ->
+                onCreateGoal = { title, target, reminder, intervalDays ->
                     scope.launch {
                         savingsDao.insertGoal(
                             SavingsGoalEntity(
                                 title = title,
                                 targetAmount = target,
                                 currentAmount = 0L,
-                                reminderEnabled = reminder
+                                reminderEnabled = reminder,
+                                reminderIntervalDays = intervalDays.coerceAtLeast(1),
+                                lastRemindedAt = System.currentTimeMillis()
                             )
                         )
                         DailyReminderWorker.scheduleDailyCheck(context)
@@ -312,9 +314,30 @@ fun LaciPintarApp() {
                         if (enabled) DailyReminderWorker.scheduleDailyCheck(context)
                     }
                 },
+                onUpdateInterval = { goal, newIntervalDays ->
+                    scope.launch {
+                        savingsDao.updateGoal(
+                            goal.copy(
+                                reminderEnabled = true,
+                                reminderIntervalDays = newIntervalDays.coerceAtLeast(1)
+                            )
+                        )
+                        DailyReminderWorker.scheduleDailyCheck(context)
+                        Toast.makeText(
+                            context,
+                            "Jadwal diubah ke ${formatReminderSchedule(newIntervalDays)}",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                },
                 onDepositToGoal = { goal, amount, sourceWallet ->
                     scope.launch {
-                        savingsDao.updateGoal(goal.copy(currentAmount = goal.currentAmount + amount))
+                        savingsDao.updateGoal(
+                            goal.copy(
+                                currentAmount = goal.currentAmount + amount,
+                                lastRemindedAt = System.currentTimeMillis()
+                            )
+                        )
                         walletDao.updateWallet(sourceWallet.copy(balance = sourceWallet.balance - amount))
                         dao.insertTransaction(
                             TransactionEntity(
@@ -682,13 +705,15 @@ fun SavingsTab(
     modifier: Modifier = Modifier,
     goals: List<SavingsGoalEntity>,
     wallets: List<WalletEntity>,
-    onCreateGoal: (String, Long, Boolean) -> Unit,
+    onCreateGoal: (String, Long, Boolean, Int) -> Unit,
     onToggleReminder: (SavingsGoalEntity, Boolean) -> Unit,
+    onUpdateInterval: (SavingsGoalEntity, Int) -> Unit,
     onDepositToGoal: (SavingsGoalEntity, Long, WalletEntity) -> Unit,
     onDeleteGoal: (SavingsGoalEntity) -> Unit
 ) {
     var showCreateDialog by remember { mutableStateOf(false) }
     var depositGoal by remember { mutableStateOf<SavingsGoalEntity?>(null) }
+    var editScheduleGoal by remember { mutableStateOf<SavingsGoalEntity?>(null) }
 
     LazyColumn(
         modifier = modifier
@@ -700,7 +725,7 @@ fun SavingsTab(
             Column {
                 Text("Program Menabung", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 Text(
-                    "Sisihkan dana dari E-Wallet, ATM, atau Tunai dan aktifkan pengingat otomatis",
+                    "Sisihkan dana dari E-Wallet, ATM, atau Tunai dengan jadwal pengingat fleksibel",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -764,7 +789,14 @@ fun SavingsTab(
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(Modifier.width(6.dp))
-                            Text("Ingatkan menabung", style = MaterialTheme.typography.labelMedium)
+                            Column {
+                                Text("Pengingat", style = MaterialTheme.typography.labelMedium)
+                                Text(
+                                    formatReminderSchedule(goal.reminderIntervalDays),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
                             Spacer(Modifier.width(6.dp))
                             Switch(
                                 checked = goal.reminderEnabled,
@@ -772,11 +804,21 @@ fun SavingsTab(
                             )
                         }
 
-                        FilledTonalButton(
-                            onClick = { depositGoal = goal },
-                            enabled = wallets.isNotEmpty()
-                        ) {
-                            Text("+ Setor")
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedButton(
+                                onClick = { editScheduleGoal = goal },
+                                contentPadding = PaddingValues(horizontal = 10.dp)
+                            ) {
+                                Icon(Icons.Rounded.Schedule, contentDescription = "Ubah Jadwal", modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Jadwal", style = MaterialTheme.typography.labelMedium)
+                            }
+                            FilledTonalButton(
+                                onClick = { depositGoal = goal },
+                                enabled = wallets.isNotEmpty()
+                            ) {
+                                Text("+ Setor")
+                            }
                         }
                     }
                 }
@@ -790,6 +832,14 @@ fun SavingsTab(
         var title by remember { mutableStateOf("") }
         var targetStr by remember { mutableStateOf("") }
         var reminderEnabled by remember { mutableStateOf(true) }
+        var selectedMode by remember { mutableIntStateOf(1) } // 1 = Harian, 7 = Mingguan, 30 = Bulanan, -1 = Custom
+        var customDaysStr by remember { mutableStateOf("3") }
+
+        val finalIntervalDays = if (selectedMode == -1) {
+            (customDaysStr.toIntOrNull() ?: 1).coerceAtLeast(1)
+        } else {
+            selectedMode
+        }
 
         AlertDialog(
             onDismissRequest = { showCreateDialog = false },
@@ -811,21 +861,145 @@ fun SavingsTab(
                     )
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(checked = reminderEnabled, onCheckedChange = { reminderEnabled = it })
-                        Text("Ingatkan saya menabung setiap hari", style = MaterialTheme.typography.bodySmall)
+                        Text("Aktifkan pengingat menabung", style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (reminderEnabled) {
+                        Text("Frekuensi Pengingat:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            item {
+                                FilterChip(
+                                    selected = selectedMode == 1,
+                                    onClick = { selectedMode = 1 },
+                                    label = { Text("Harian") }
+                                )
+                            }
+                            item {
+                                FilterChip(
+                                    selected = selectedMode == 7,
+                                    onClick = { selectedMode = 7 },
+                                    label = { Text("Mingguan") }
+                                )
+                            }
+                            item {
+                                FilterChip(
+                                    selected = selectedMode == 30,
+                                    onClick = { selectedMode = 30 },
+                                    label = { Text("Bulanan") }
+                                )
+                            }
+                            item {
+                                FilterChip(
+                                    selected = selectedMode == -1,
+                                    onClick = { selectedMode = -1 },
+                                    label = { Text("Custom") }
+                                )
+                            }
+                        }
+                        if (selectedMode == -1) {
+                            OutlinedTextField(
+                                value = customDaysStr,
+                                onValueChange = { customDaysStr = it.filter { c -> c.isDigit() } },
+                                label = { Text("Nabung berapa hari sekali? (cth: 3)") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                singleLine = true
+                            )
+                        }
                     }
                 }
             },
             confirmButton = {
+                val isCustomValid = selectedMode != -1 || (customDaysStr.toIntOrNull() ?: 0) >= 1
                 Button(
-                    enabled = title.isNotBlank() && (targetStr.toLongOrNull() ?: 0L) > 0L,
+                    enabled = title.isNotBlank() && (targetStr.toLongOrNull() ?: 0L) > 0L && isCustomValid,
                     onClick = {
-                        onCreateGoal(title.trim(), targetStr.toLongOrNull() ?: 0L, reminderEnabled)
+                        onCreateGoal(title.trim(), targetStr.toLongOrNull() ?: 0L, reminderEnabled, finalIntervalDays)
                         showCreateDialog = false
                     }
                 ) { Text("Buat") }
             },
             dismissButton = {
                 TextButton(onClick = { showCreateDialog = false }) { Text("Batal") }
+            }
+        )
+    }
+
+    editScheduleGoal?.let { goal ->
+        val initialMode = when (goal.reminderIntervalDays) {
+            1 -> 1
+            7 -> 7
+            30 -> 30
+            else -> -1
+        }
+        var selectedMode by remember { mutableIntStateOf(initialMode) }
+        var customDaysStr by remember {
+            mutableStateOf(if (initialMode == -1) goal.reminderIntervalDays.toString() else "3")
+        }
+
+        val finalIntervalDays = if (selectedMode == -1) {
+            (customDaysStr.toIntOrNull() ?: 1).coerceAtLeast(1)
+        } else {
+            selectedMode
+        }
+
+        AlertDialog(
+            onDismissRequest = { editScheduleGoal = null },
+            title = { Text("Atur Jadwal ${goal.title}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Pilih seberapa sering ingin diingatkan:", style = MaterialTheme.typography.bodySmall)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        item {
+                            FilterChip(
+                                selected = selectedMode == 1,
+                                onClick = { selectedMode = 1 },
+                                label = { Text("Harian") }
+                            )
+                        }
+                        item {
+                            FilterChip(
+                                selected = selectedMode == 7,
+                                onClick = { selectedMode = 7 },
+                                label = { Text("Mingguan") }
+                            )
+                        }
+                        item {
+                            FilterChip(
+                                selected = selectedMode == 30,
+                                onClick = { selectedMode = 30 },
+                                label = { Text("Bulanan") }
+                            )
+                        }
+                        item {
+                            FilterChip(
+                                selected = selectedMode == -1,
+                                onClick = { selectedMode = -1 },
+                                label = { Text("Custom") }
+                            )
+                        }
+                    }
+                    if (selectedMode == -1) {
+                        OutlinedTextField(
+                            value = customDaysStr,
+                            onValueChange = { customDaysStr = it.filter { c -> c.isDigit() } },
+                            label = { Text("Nabung berapa hari sekali? (cth: 3)") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                val isCustomValid = selectedMode != -1 || (customDaysStr.toIntOrNull() ?: 0) >= 1
+                Button(
+                    enabled = isCustomValid,
+                    onClick = {
+                        onUpdateInterval(goal, finalIntervalDays)
+                        editScheduleGoal = null
+                    }
+                ) { Text("Simpan") }
+            },
+            dismissButton = {
+                TextButton(onClick = { editScheduleGoal = null }) { Text("Batal") }
             }
         )
     }
@@ -876,6 +1050,13 @@ fun SavingsTab(
             }
         )
     }
+}
+
+fun formatReminderSchedule(days: Int): String = when (days) {
+    1 -> "Harian (tiap hari)"
+    7 -> "Mingguan (tiap 7 hari)"
+    30 -> "Bulanan (tiap 30 hari)"
+    else -> "Tiap $days hari sekali"
 }
 
 @Composable
