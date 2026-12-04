@@ -50,16 +50,46 @@ class DailyReminderWorker(
             )
         }
 
-        val activeSavingsCount = savingsDao.countActiveReminders()
-        if (activeSavingsCount > 0) {
+        val now = System.currentTimeMillis()
+        val activeGoals = savingsDao.getActiveReminderGoals()
+        val dueGoals = activeGoals.filter { goal ->
+            if (goal.lastRemindedAt == 0L) {
+                true
+            } else {
+                val intervalDays = goal.reminderIntervalDays.coerceAtLeast(1)
+                val requiredMillis = (intervalDays * 24L * 60L * 60L * 1000L) - (2L * 60L * 60L * 1000L)
+                (now - goal.lastRemindedAt) >= requiredMillis
+            }
+        }
+
+        if (dueGoals.isNotEmpty()) {
+            dueGoals.forEach { goal ->
+                savingsDao.updateGoal(goal.copy(lastRemindedAt = now))
+            }
+
+            val message = if (dueGoals.size == 1) {
+                val g = dueGoals.first()
+                "Jadwal nabung \"${g.title}\" (${formatIntervalText(g.reminderIntervalDays)}) sudah tiba. Yuk sisihkan saldo dari dompetmu!"
+            } else {
+                val names = dueGoals.joinToString(", ") { it.title }
+                "Ada ${dueGoals.size} target tabungan jatuh jadwal hari ini ($names). Yuk setor sekarang!"
+            }
+
             sendNotification(
                 notificationId = 1002,
-                title = "Waktunya Menabung Hari Ini!",
-                message = "Kamu punya $activeSavingsCount target tabungan aktif. Yuk sisihkan saldo dari dompetmu sekarang!"
+                title = "Waktunya Menabung!",
+                message = message
             )
         }
 
         return Result.success()
+    }
+
+    private fun formatIntervalText(days: Int): String = when (days) {
+        1 -> "Harian"
+        7 -> "Mingguan"
+        30 -> "Bulanan"
+        else -> "Tiap $days hari sekali"
     }
 
     private fun sendNotification(notificationId: Int, title: String, message: String) {
