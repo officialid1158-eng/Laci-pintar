@@ -7,5 +7,5 @@ object DeveloperInfo {
     const val EMAIL = "officialid1158@gmail.com"
     const val INSTAGRAM_USERNAME = "zad.f__"
     const val INSTAGRAM_URL = "https://instagram.com/zad.f__"
-    const val PHONE_NUMBER = "62895429520007"
+    const val PHONE_NUMBER = ""
 }
