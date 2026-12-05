@@ -17,10 +17,12 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -30,7 +32,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -41,7 +46,11 @@ import com.fadhid.lacipintar.data.TransactionEntity
 import com.fadhid.lacipintar.data.WalletEntity
 import com.fadhid.lacipintar.ui.theme.LaciPintarTheme
 import com.fadhid.lacipintar.worker.DailyReminderWorker
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 import java.text.NumberFormat
 import java.text.SimpleDateFormat
 import java.util.*
@@ -78,9 +87,15 @@ fun LaciPintarApp() {
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var selectedWalletName by remember { mutableStateOf("Uang Tunai") }
+    var selectedMonthOffset by remember { mutableIntStateOf(0) }
+    var monthlySpendingLimit by remember {
+        mutableLongStateOf(prefs.getLong("monthly_spending_limit", 0L))
+    }
     var commandText by remember { mutableStateOf("") }
     var isLoading by remember { mutableStateOf(false) }
     var showDeveloperDialog by remember { mutableStateOf(false) }
+    var showBackupDialog by remember { mutableStateOf(false) }
+    var showLimitDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         if (!prefs.getBoolean("wallets_initialized", false)) {
@@ -109,6 +124,141 @@ fun LaciPintarApp() {
     LaunchedEffect(Unit) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    val exportJsonLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                try {
+                    val allWallets = walletDao.getAllWalletsOnce()
+                    val allTransactions = dao.getAllTransactionsOnce()
+                    val allGoals = savingsDao.getAllGoalsOnce()
+                    val jsonContent = buildBackupJson(allWallets, allTransactions, allGoals, monthlySpendingLimit)
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openOutputStream(uri)?.use { stream ->
+                            stream.write(jsonContent.toByteArray(Charsets.UTF_8))
+                        }
+                    }
+                    Toast.makeText(context, "Backup JSON berhasil disimpan!", Toast.LENGTH_SHORT).show()
+                } catch (e: Exception) {
+                    Toast.makeText(context, "Gagal menyimpan backup: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    val importJsonLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                try {
+                    val rawJson = withContext(Dispatchers.IO) {
+                        context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
+                            it.readText()
+                        }.orEmpty()
+                    }
+                    val root = JSONObject(rawJson)
+                    if (!root.has("wallets") && !root.has("transactions")) {
+                        Toast.makeText(context, "Format file backup Laci Pintar tidak valid", Toast.LENGTH_LONG).show()
+                        return@launch
+                    }
+
+                    val restoredWallets = mutableListOf<WalletEntity>()
+                    val walletsArr = root.optJSONArray("wallets") ?: JSONArray()
+                    for (i in 0 until walletsArr.length()) {
+                        val obj = walletsArr.getJSONObject(i)
+                        restoredWallets.add(
+                            WalletEntity(
+                                name = obj.getString("name"),
+                                type = obj.optString("type", "CASH"),
+                                balance = obj.optLong("balance", 0L)
+                            )
+                        )
+                    }
+
+                    val restoredTransactions = mutableListOf<TransactionEntity>()
+                    val txArr = root.optJSONArray("transactions") ?: JSONArray()
+                    for (i in 0 until txArr.length()) {
+                        val obj = txArr.getJSONObject(i)
+                        restoredTransactions.add(
+                            TransactionEntity(
+                                title = obj.getString("title"),
+                                amount = obj.optLong("amount", 0L),
+                                type = obj.optString("type", "EXPENSE"),
+                                category = obj.optString("category", "Lainnya"),
+                                walletName = obj.optString("walletName", "Uang Tunai"),
+                                timestamp = obj.optLong("timestamp", System.currentTimeMillis())
+                            )
+                        )
+                    }
+
+                    val restoredGoals = mutableListOf<SavingsGoalEntity>()
+                    val goalsArr = root.optJSONArray("savingsGoals") ?: JSONArray()
+                    for (i in 0 until goalsArr.length()) {
+                        val obj = goalsArr.getJSONObject(i)
+                        restoredGoals.add(
+                            SavingsGoalEntity(
+                                title = obj.getString("title"),
+                                targetAmount = obj.optLong("targetAmount", 0L),
+                                currentAmount = obj.optLong("currentAmount", 0L),
+                                reminderEnabled = obj.optBoolean("reminderEnabled", true),
+                                reminderIntervalDays = obj.optInt("reminderIntervalDays", 1).coerceAtLeast(1),
+                                lastRemindedAt = obj.optLong("lastRemindedAt", 0L)
+                            )
+                        )
+                    }
+
+                    walletDao.deleteAllWallets()
+                    if (restoredWallets.isNotEmpty()) walletDao.insertWallets(restoredWallets)
+
+                    dao.deleteAllTransactions()
+                    if (restoredTransactions.isNotEmpty()) dao.insertTransactions(restoredTransactions)
+
+                    savingsDao.deleteAllGoals()
+                    if (restoredGoals.isNotEmpty()) savingsDao.insertGoals(restoredGoals)
+
+                    if (root.has("monthlySpendingLimit")) {
+                        val restoredLimit = root.optLong("monthlySpendingLimit", 0L)
+                        monthlySpendingLimit = restoredLimit
+                        prefs.edit().putLong("monthly_spending_limit", restoredLimit).apply()
+                    }
+                    prefs.edit().putBoolean("wallets_initialized", true).apply()
+                    DailyReminderWorker.scheduleDailyCheck(context)
+
+                    Toast.makeText(
+                        context,
+                        "Berhasil memulihkan ${restoredWallets.size} dompet & ${restoredTransactions.size} transaksi!",
+                        Toast.LENGTH_LONG
+                    ).show()
+                } catch (e: Exception) {
+                    Toast.makeText(context, "Gagal memulihkan data: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    val exportCsvLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/csv")
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                try {
+                    val allTransactions = dao.getAllTransactionsOnce()
+                    val csvContent = buildTransactionsCsv(allTransactions)
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openOutputStream(uri)?.use { stream ->
+                            stream.write(csvContent.toByteArray(Charsets.UTF_8))
+                        }
+                    }
+                    Toast.makeText(context, "Laporan CSV berhasil diekspor!", Toast.LENGTH_SHORT).show()
+                } catch (e: Exception) {
+                    Toast.makeText(context, "Gagal mengekspor CSV: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }
         }
     }
 
@@ -160,6 +310,7 @@ fun LaciPintarApp() {
             isLoading = false
             result.onSuccess { entities ->
                 commandText = ""
+                selectedMonthOffset = 0
                 entities.forEach { recordTransactionWithWallet(it) }
                 val prefix = if (fromVoice) "Suara tercatat" else "Tercatat"
                 val msg = if (entities.size > 1) {
@@ -201,6 +352,7 @@ fun LaciPintarApp() {
                 val result = aiService.parseReceiptImage("", bitmap, selectedWalletName)
                 isLoading = false
                 result.onSuccess { entity ->
+                    selectedMonthOffset = 0
                     recordTransactionWithWallet(entity)
                     Toast.makeText(context, "Struk dicatat (${entity.walletName}): ${entity.title}", Toast.LENGTH_SHORT).show()
                 }.onFailure {
@@ -228,6 +380,7 @@ fun LaciPintarApp() {
                 val result = aiService.parseReceiptImage("", bitmap, selectedWalletName)
                 isLoading = false
                 result.onSuccess { entity ->
+                    selectedMonthOffset = 0
                     recordTransactionWithWallet(entity)
                     Toast.makeText(context, "Struk galeri dicatat (${entity.walletName}): ${entity.title}", Toast.LENGTH_SHORT).show()
                 }.onFailure {
@@ -251,6 +404,9 @@ fun LaciPintarApp() {
                     }
                 },
                 actions = {
+                    IconButton(onClick = { showBackupDialog = true }) {
+                        Icon(Icons.Rounded.SaveAlt, contentDescription = "Backup & Laporan")
+                    }
                     IconButton(onClick = { showDeveloperDialog = true }) {
                         Icon(Icons.Rounded.Info, contentDescription = "Tentang Developer")
                     }
@@ -287,6 +443,12 @@ fun LaciPintarApp() {
                 wallets = wallets,
                 selectedWalletName = selectedWalletName,
                 onSelectWallet = { selectedWalletName = it },
+                selectedMonthOffset = selectedMonthOffset,
+                onPrevMonth = { selectedMonthOffset -= 1 },
+                onNextMonth = { if (selectedMonthOffset < 0) selectedMonthOffset += 1 },
+                onResetCurrentMonth = { selectedMonthOffset = 0 },
+                monthlySpendingLimit = monthlySpendingLimit,
+                onOpenLimitDialog = { showLimitDialog = true },
                 commandText = commandText,
                 onCommandChange = { commandText = it },
                 isLoading = isLoading,
@@ -295,7 +457,7 @@ fun LaciPintarApp() {
                     val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                         putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                         putExtra(RecognizerIntent.EXTRA_LANGUAGE, "id-ID")
-                        putExtra(RecognizerIntent.EXTRA_PROMPT, "Ucapkan transaksi, cth: beli makan 15 ribu pakai DANA")
+                        putExtra(RecognizerIntent.EXTRA_PROMPT, "Ucapkan transaksi, cth: beli nasi goreng 15 ribu pakai DANA")
                     }
                     try {
                         voiceLauncher.launch(intent)
@@ -404,6 +566,121 @@ fun LaciPintarApp() {
         }
     }
 
+    if (showLimitDialog) {
+        var limitStr by remember {
+            mutableStateOf(if (monthlySpendingLimit > 0L) monthlySpendingLimit.toString() else "")
+        }
+        AlertDialog(
+            onDismissRequest = { showLimitDialog = false },
+            icon = { Icon(Icons.Rounded.Tune, contentDescription = null) },
+            title = { Text("Batas Pengeluaran Bulanan") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Tentukan batas maksimal pengeluaran per bulan agar ada peringatan saat belanja mendekati batas.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedTextField(
+                        value = limitStr,
+                        onValueChange = { limitStr = it.filter { c -> c.isDigit() } },
+                        label = { Text("Batas Maksimal per Bulan (Rp)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val newLimit = limitStr.toLongOrNull() ?: 0L
+                    monthlySpendingLimit = newLimit
+                    prefs.edit().putLong("monthly_spending_limit", newLimit).apply()
+                    showLimitDialog = false
+                    Toast.makeText(
+                        context,
+                        if (newLimit > 0L) "Batas pengeluaran diatur ke ${formatRupiah(newLimit)}" else "Batas pengeluaran dinonaktifkan",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }) { Text("Simpan") }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (monthlySpendingLimit > 0L) {
+                        TextButton(onClick = {
+                            monthlySpendingLimit = 0L
+                            prefs.edit().putLong("monthly_spending_limit", 0L).apply()
+                            showLimitDialog = false
+                            Toast.makeText(context, "Batas pengeluaran dinonaktifkan", Toast.LENGTH_SHORT).show()
+                        }) { Text("Matikan") }
+                    }
+                    TextButton(onClick = { showLimitDialog = false }) { Text("Batal") }
+                }
+            }
+        )
+    }
+
+    if (showBackupDialog) {
+        AlertDialog(
+            onDismissRequest = { showBackupDialog = false },
+            icon = { Icon(Icons.Rounded.SaveAlt, contentDescription = null) },
+            title = { Text("Backup & Ekspor Laporan") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Simpan salinan data offline ke penyimpanan HP atau Google Drive sebelum ganti perangkat atau memasang update.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    FilledTonalButton(
+                        onClick = {
+                            showBackupDialog = false
+                            val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.getDefault()).format(Date())
+                            exportJsonLauncher.launch("LaciPintar_Backup_$stamp.json")
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Icon(Icons.Rounded.CloudDownload, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Simpan File Backup (.JSON)")
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            showBackupDialog = false
+                            importJsonLauncher.launch(arrayOf("application/json", "*/*"))
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Icon(Icons.Rounded.CloudUpload, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Pulihkan Data dari Backup (.JSON)")
+                    }
+
+                    HorizontalDivider()
+
+                    OutlinedButton(
+                        onClick = {
+                            showBackupDialog = false
+                            val stamp = SimpleDateFormat("yyyyMMdd", Locale.getDefault()).format(Date())
+                            exportCsvLauncher.launch("LaciPintar_Laporan_$stamp.csv")
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Icon(Icons.Rounded.TableChart, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Ekspor Laporan Excel (.CSV)")
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showBackupDialog = false }) { Text("Tutup") }
+            }
+        )
+    }
+
     if (showDeveloperDialog) {
         DeveloperAboutDialog(
             context = context,
@@ -419,6 +696,12 @@ fun HomeAiTab(
     wallets: List<WalletEntity>,
     selectedWalletName: String,
     onSelectWallet: (String) -> Unit,
+    selectedMonthOffset: Int,
+    onPrevMonth: () -> Unit,
+    onNextMonth: () -> Unit,
+    onResetCurrentMonth: () -> Unit,
+    monthlySpendingLimit: Long,
+    onOpenLimitDialog: () -> Unit,
     commandText: String,
     onCommandChange: (String) -> Unit,
     isLoading: Boolean,
@@ -428,10 +711,40 @@ fun HomeAiTab(
     onPickGallery: () -> Unit,
     onDeleteTransaction: (TransactionEntity) -> Unit
 ) {
+    val (periodStart, periodEnd, periodLabel) = remember(selectedMonthOffset) {
+        val idLocale = Locale("id", "ID")
+        val cal = Calendar.getInstance().apply {
+            add(Calendar.MONTH, selectedMonthOffset)
+            set(Calendar.DAY_OF_MONTH, 1)
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val start = cal.timeInMillis
+        val rawLabel = SimpleDateFormat("MMMM yyyy", idLocale).format(cal.time)
+        val label = rawLabel.replaceFirstChar { if (it.isLowerCase()) it.titlecase(idLocale) else it.toString() }
+        cal.add(Calendar.MONTH, 1)
+        val end = cal.timeInMillis - 1L
+        Triple(start, end, label)
+    }
+
+    val filteredTransactions = remember(transactions, periodStart, periodEnd) {
+        transactions.filter { it.timestamp in periodStart..periodEnd }
+    }
+
     val totalWalletBalance = wallets.sumOf { it.balance }
-    val totalIncome = transactions.filter { it.type == "INCOME" && it.category != "Transfer" }.sumOf { it.amount }
-    val totalExpense = transactions.filter { it.type == "EXPENSE" && it.category != "Transfer" }.sumOf { it.amount }
-    val expenseRatio = if (totalIncome > 0) (totalExpense.toFloat() / totalIncome.toFloat()).coerceIn(0f, 1f) else 0f
+    val totalIncome = filteredTransactions.filter { it.type == "INCOME" && it.category != "Transfer" }.sumOf { it.amount }
+    val totalExpense = filteredTransactions.filter { it.type == "EXPENSE" && it.category != "Transfer" }.sumOf { it.amount }
+
+    val topCategories = remember(filteredTransactions) {
+        filteredTransactions
+            .filter { it.type == "EXPENSE" && it.category != "Transfer" }
+            .groupBy { it.category }
+            .map { (cat, list) -> cat to list.sumOf { it.amount } }
+            .sortedByDescending { it.second }
+            .take(3)
+    }
 
     LazyColumn(
         modifier = modifier
@@ -439,6 +752,47 @@ fun HomeAiTab(
             .padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        item {
+            Card(
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = onPrevMonth) {
+                        Icon(Icons.Rounded.ChevronLeft, contentDescription = "Bulan Sebelumnya")
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            periodLabel,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (selectedMonthOffset != 0) {
+                            TextButton(
+                                onClick = onResetCurrentMonth,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                            ) {
+                                Text("Bulan Ini", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                    IconButton(
+                        onClick = onNextMonth,
+                        enabled = selectedMonthOffset < 0
+                    ) {
+                        Icon(Icons.Rounded.ChevronRight, contentDescription = "Bulan Berikutnya")
+                    }
+                }
+            }
+        }
+
         item {
             ElevatedCard(
                 shape = RoundedCornerShape(24.dp),
@@ -448,11 +802,29 @@ fun HomeAiTab(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(20.dp)) {
-                    Text(
-                        "Total Saldo Semua Dompet & ATM",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "Total Saldo Semua Dompet & ATM",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                        FilledTonalButton(
+                            onClick = onOpenLimitDialog,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                            modifier = Modifier.height(30.dp)
+                        ) {
+                            Icon(Icons.Rounded.Tune, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                if (monthlySpendingLimit > 0L) "Limit" else "Atur Limit",
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
+                    }
                     Text(
                         formatRupiah(totalWalletBalance),
                         style = MaterialTheme.typography.headlineMedium,
@@ -465,7 +837,7 @@ fun HomeAiTab(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Column {
-                            Text("Total Pemasukan", style = MaterialTheme.typography.labelSmall)
+                            Text("Pemasukan ($periodLabel)", style = MaterialTheme.typography.labelSmall)
                             Text(
                                 "+ ${formatRupiah(totalIncome)}",
                                 fontWeight = FontWeight.Bold,
@@ -473,7 +845,7 @@ fun HomeAiTab(
                             )
                         }
                         Column(horizontalAlignment = Alignment.End) {
-                            Text("Total Pengeluaran", style = MaterialTheme.typography.labelSmall)
+                            Text("Pengeluaran ($periodLabel)", style = MaterialTheme.typography.labelSmall)
                             Text(
                                 "- ${formatRupiah(totalExpense)}",
                                 fontWeight = FontWeight.Bold,
@@ -481,7 +853,33 @@ fun HomeAiTab(
                             )
                         }
                     }
-                    if (totalIncome > 0) {
+
+                    if (monthlySpendingLimit > 0L) {
+                        val limitRatio = (totalExpense.toFloat() / monthlySpendingLimit.toFloat()).coerceIn(0f, 1f)
+                        val percentUsed = ((totalExpense.toDouble() / monthlySpendingLimit.toDouble()) * 100).toInt()
+                        Spacer(modifier = Modifier.height(10.dp))
+                        LinearProgressIndicator(
+                            progress = { limitRatio },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(8.dp),
+                            color = if (percentUsed >= 80) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            when {
+                                totalExpense > monthlySpendingLimit ->
+                                    "Melebihi batas! Terpakai $percentUsed% dari limit ${formatRupiah(monthlySpendingLimit)}"
+                                percentUsed >= 80 ->
+                                    "Hampir mencapai batas! Terpakai $percentUsed% dari ${formatRupiah(monthlySpendingLimit)}"
+                                else ->
+                                    "Terpakai $percentUsed% dari batas ${formatRupiah(monthlySpendingLimit)}"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (percentUsed >= 80) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                    } else if (totalIncome > 0) {
+                        val expenseRatio = (totalExpense.toFloat() / totalIncome.toFloat()).coerceIn(0f, 1f)
                         Spacer(modifier = Modifier.height(10.dp))
                         LinearProgressIndicator(
                             progress = { expenseRatio },
@@ -491,10 +889,49 @@ fun HomeAiTab(
                             color = if (expenseRatio > 0.8f) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
                         )
                         Text(
-                            "Rasio terpakai: ${(expenseRatio * 100).toInt()}% dari pemasukan",
+                            "Rasio terpakai: ${(expenseRatio * 100).toInt()}% dari pemasukan bulan ini",
                             style = MaterialTheme.typography.labelSmall,
                             modifier = Modifier.padding(top = 4.dp)
                         )
+                    }
+                }
+            }
+        }
+
+        if (topCategories.isNotEmpty()) {
+            item {
+                Card(
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            "Pengeluaran Terbesar ($periodLabel)",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                        topCategories.forEach { (category, amount) ->
+                            val share = if (totalExpense > 0L) ((amount.toDouble() / totalExpense.toDouble()) * 100).toInt() else 0
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    "$category ($share%)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    formatRupiah(amount),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -588,17 +1025,27 @@ fun HomeAiTab(
 
         item {
             Text(
-                "Riwayat Cashflow (${transactions.size})",
+                "Riwayat $periodLabel (${filteredTransactions.size})",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold
             )
         }
 
-        items(transactions, key = { it.id }) { item ->
-            TransactionRow(
-                item = item,
-                onDelete = { onDeleteTransaction(item) }
-            )
+        if (filteredTransactions.isEmpty()) {
+            item {
+                Text(
+                    "Belum ada catatan transaksi di periode $periodLabel.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        } else {
+            items(filteredTransactions, key = { it.id }) { item ->
+                TransactionRow(
+                    item = item,
+                    onDelete = { onDeleteTransaction(item) }
+                )
+            }
         }
 
         item { Spacer(modifier = Modifier.height(24.dp)) }
@@ -1127,6 +1574,24 @@ fun TransactionRow(item: TransactionEntity, onDelete: () -> Unit) {
         SimpleDateFormat("dd MMM yyyy, HH:mm", Locale("id", "ID")).format(Date(item.timestamp))
     }
 
+    val badgeIcon = remember(item.category, item.title, item.type) {
+        val combined = "${item.category} ${item.title}".lowercase(Locale.getDefault())
+        when {
+            listOf("makan", "minum", "nasi", "goreng", "mie", "ayam", "bakso", "soto", "kopi", "teh", "jajan", "warung", "kantin", "snack", "food")
+                .any { combined.contains(it) } -> Icons.Rounded.Restaurant
+            listOf("transport", "bensin", "pertalite", "pertamax", "gojek", "grab", "ojek", "parkir", "bus", "kereta", "tol")
+                .any { combined.contains(it) } -> Icons.Rounded.DirectionsCar
+            listOf("belanja", "indomaret", "alfamart", "shopee", "tokopedia", "baju", "sabun", "supermarket")
+                .any { combined.contains(it) } -> Icons.Rounded.ShoppingBag
+            listOf("tagihan", "listrik", "token", "pulsa", "kuota", "internet", "wifi", "air", "pdam", "kos")
+                .any { combined.contains(it) } -> Icons.Rounded.ReceiptLong
+            item.category.equals("Tabungan", ignoreCase = true) || combined.contains("nabung") -> Icons.Rounded.Savings
+            item.category.equals("Transfer", ignoreCase = true) || combined.contains("transfer") -> Icons.Rounded.SwapHoriz
+            isIncome -> Icons.Rounded.Payments
+            else -> Icons.Rounded.AccountBalanceWallet
+        }
+    }
+
     Card(
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
@@ -1151,6 +1616,29 @@ fun TransactionRow(item: TransactionEntity, onDelete: () -> Unit) {
                 fontWeight = FontWeight.Bold,
                 color = if (isIncome) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
             )
+            Spacer(modifier = Modifier.width(8.dp))
+            Surface(
+                shape = CircleShape,
+                color = if (isIncome) {
+                    MaterialTheme.colorScheme.primaryContainer
+                } else {
+                    MaterialTheme.colorScheme.secondaryContainer
+                },
+                modifier = Modifier.size(34.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = badgeIcon,
+                        contentDescription = item.category,
+                        modifier = Modifier.size(18.dp),
+                        tint = if (isIncome) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSecondaryContainer
+                        }
+                    )
+                }
+            }
             IconButton(onClick = onDelete) {
                 Icon(
                     Icons.Rounded.DeleteOutline,
@@ -1166,10 +1654,23 @@ fun TransactionRow(item: TransactionEntity, onDelete: () -> Unit) {
 fun DeveloperAboutDialog(context: Context, onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        icon = { Icon(Icons.Rounded.VerifiedUser, contentDescription = null) },
+        icon = {
+            Image(
+                painter = painterResource(id = R.drawable.dev_logo),
+                contentDescription = "Logo Developer",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(76.dp)
+                    .clip(CircleShape)
+            )
+        },
         title = { Text("Tentang Developer") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
                 Text(
                     DeveloperInfo.DEVELOPER_NAME,
                     style = MaterialTheme.typography.titleMedium,
@@ -1180,33 +1681,38 @@ fun DeveloperAboutDialog(context: Context, onDismiss: () -> Unit) {
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                HorizontalDivider()
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
 
-                TextButton(onClick = {
-                    val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:${DeveloperInfo.EMAIL}"))
-                    context.startActivity(intent)
-                }) {
-                    Icon(Icons.Rounded.Email, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text(DeveloperInfo.EMAIL)
-                }
+                Column(
+                    horizontalAlignment = Alignment.Start,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    TextButton(onClick = {
+                        val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:${DeveloperInfo.EMAIL}"))
+                        context.startActivity(intent)
+                    }) {
+                        Icon(Icons.Rounded.Email, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text(DeveloperInfo.EMAIL)
+                    }
 
-                TextButton(onClick = {
-                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(DeveloperInfo.INSTAGRAM_URL))
-                    context.startActivity(intent)
-                }) {
-                    Icon(Icons.Rounded.AlternateEmail, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text("@${DeveloperInfo.INSTAGRAM_USERNAME}")
-                }
+                    TextButton(onClick = {
+                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(DeveloperInfo.INSTAGRAM_URL))
+                        context.startActivity(intent)
+                    }) {
+                        Icon(Icons.Rounded.AlternateEmail, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("@${DeveloperInfo.INSTAGRAM_USERNAME}")
+                    }
 
-                TextButton(onClick = {
-                    val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:+${DeveloperInfo.PHONE_NUMBER}"))
-                    context.startActivity(intent)
-                }) {
-                    Icon(Icons.Rounded.Call, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text("+${DeveloperInfo.PHONE_NUMBER}")
+                    TextButton(onClick = {
+                        val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:+${DeveloperInfo.PHONE_NUMBER}"))
+                        context.startActivity(intent)
+                    }) {
+                        Icon(Icons.Rounded.Call, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("+${DeveloperInfo.PHONE_NUMBER}")
+                    }
                 }
             }
         },
@@ -1216,6 +1722,72 @@ fun DeveloperAboutDialog(context: Context, onDismiss: () -> Unit) {
             }
         }
     )
+}
+
+fun buildBackupJson(
+    wallets: List<WalletEntity>,
+    transactions: List<TransactionEntity>,
+    goals: List<SavingsGoalEntity>,
+    monthlySpendingLimit: Long
+): String {
+    val root = JSONObject().apply {
+        put("app", "LaciPintar")
+        put("version", 2)
+        put("exportedAt", System.currentTimeMillis())
+        put("monthlySpendingLimit", monthlySpendingLimit)
+    }
+
+    val walletsArr = JSONArray()
+    wallets.forEach { w ->
+        walletsArr.put(JSONObject().apply {
+            put("name", w.name)
+            put("type", w.type)
+            put("balance", w.balance)
+        })
+    }
+    root.put("wallets", walletsArr)
+
+    val txArr = JSONArray()
+    transactions.forEach { t ->
+        txArr.put(JSONObject().apply {
+            put("title", t.title)
+            put("amount", t.amount)
+            put("type", t.type)
+            put("category", t.category)
+            put("walletName", t.walletName)
+            put("timestamp", t.timestamp)
+        })
+    }
+    root.put("transactions", txArr)
+
+    val goalsArr = JSONArray()
+    goals.forEach { g ->
+        goalsArr.put(JSONObject().apply {
+            put("title", g.title)
+            put("targetAmount", g.targetAmount)
+            put("currentAmount", g.currentAmount)
+            put("reminderEnabled", g.reminderEnabled)
+            put("reminderIntervalDays", g.reminderIntervalDays)
+            put("lastRemindedAt", g.lastRemindedAt)
+        })
+    }
+    root.put("savingsGoals", goalsArr)
+
+    return root.toString(2)
+}
+
+fun buildTransactionsCsv(transactions: List<TransactionEntity>): String {
+    val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
+    val sb = StringBuilder("\uFEFFTanggal,Judul,Tipe,Kategori,Dompet,Nominal\n")
+    transactions.forEach { t ->
+        val dateStr = dateFormat.format(Date(t.timestamp))
+        val safeTitle = "\"${t.title.replace("\"", "\"\"")}\""
+        val safeCat = "\"${t.category.replace("\"", "\"\"")}\""
+        val safeWallet = "\"${t.walletName.replace("\"", "\"\"")}\""
+        val typeLabel = if (t.type == "INCOME") "Pemasukan" else "Pengeluaran"
+        sb.append("$dateStr,$safeTitle,$typeLabel,$safeCat,$safeWallet,${t.amount}\n")
+    }
+    return sb.toString()
 }
 
 fun formatRupiah(amount: Long): String {
