@@ -1687,31 +1687,37 @@ fun DeveloperAboutDialog(context: Context, onDismiss: () -> Unit) {
                     horizontalAlignment = Alignment.Start,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    TextButton(onClick = {
-                        val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:${DeveloperInfo.EMAIL}"))
-                        context.startActivity(intent)
-                    }) {
-                        Icon(Icons.Rounded.Email, contentDescription = null)
-                        Spacer(Modifier.width(8.dp))
-                        Text(DeveloperInfo.EMAIL)
+                    if (DeveloperInfo.EMAIL.isNotBlank()) {
+                        TextButton(onClick = {
+                            val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:${DeveloperInfo.EMAIL}"))
+                            context.startActivity(intent)
+                        }) {
+                            Icon(Icons.Rounded.Email, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text(DeveloperInfo.EMAIL)
+                        }
                     }
 
-                    TextButton(onClick = {
-                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(DeveloperInfo.INSTAGRAM_URL))
-                        context.startActivity(intent)
-                    }) {
-                        Icon(Icons.Rounded.AlternateEmail, contentDescription = null)
-                        Spacer(Modifier.width(8.dp))
-                        Text("@${DeveloperInfo.INSTAGRAM_USERNAME}")
+                    if (DeveloperInfo.INSTAGRAM_USERNAME.isNotBlank()) {
+                        TextButton(onClick = {
+                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(DeveloperInfo.INSTAGRAM_URL))
+                            context.startActivity(intent)
+                        }) {
+                            Icon(Icons.Rounded.AlternateEmail, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text("@${DeveloperInfo.INSTAGRAM_USERNAME}")
+                        }
                     }
 
-                    TextButton(onClick = {
-                        val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:+${DeveloperInfo.PHONE_NUMBER}"))
-                        context.startActivity(intent)
-                    }) {
-                        Icon(Icons.Rounded.Call, contentDescription = null)
-                        Spacer(Modifier.width(8.dp))
-                        Text("+${DeveloperInfo.PHONE_NUMBER}")
+                    if (DeveloperInfo.PHONE_NUMBER.isNotBlank()) {
+                        TextButton(onClick = {
+                            val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:+${DeveloperInfo.PHONE_NUMBER}"))
+                            context.startActivity(intent)
+                        }) {
+                            Icon(Icons.Rounded.Call, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text("+${DeveloperInfo.PHONE_NUMBER}")
+                        }
                     }
                 }
             }
