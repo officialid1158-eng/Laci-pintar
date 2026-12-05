@@ -2,7 +2,7 @@ package com.fadhid.lacipintar
 
 object DeveloperInfo {
     const val APP_NAME = "Laci Pintar"
-    const val APP_VERSION = "1.0.0 (Android 10 - 16)"
+    const val APP_VERSION = "2.0.0 (Android 10+)"
     const val DEVELOPER_NAME = "Muhammad Firman Fadhlullah"
     const val EMAIL = "officialid1158@gmail.com"
     const val INSTAGRAM_USERNAME = "zad.f__"
