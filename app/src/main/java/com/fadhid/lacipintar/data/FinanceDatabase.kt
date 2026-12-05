@@ -41,11 +41,20 @@ interface TransactionDao {
     @Query("SELECT * FROM transactions ORDER BY timestamp DESC")
     fun getAllTransactions(): Flow<List<TransactionEntity>>
 
+    @Query("SELECT * FROM transactions ORDER BY timestamp DESC")
+    suspend fun getAllTransactionsOnce(): List<TransactionEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertTransaction(transaction: TransactionEntity)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertTransactions(transactions: List<TransactionEntity>)
+
     @Delete
     suspend fun deleteTransaction(transaction: TransactionEntity)
+
+    @Query("DELETE FROM transactions")
+    suspend fun deleteAllTransactions()
 
     @Query("SELECT COUNT(*) FROM transactions WHERE timestamp BETWEEN :startOfDay AND :endOfDay")
     suspend fun countTransactionsInRange(startOfDay: Long, endOfDay: Long): Int
@@ -56,17 +65,23 @@ interface WalletDao {
     @Query("SELECT * FROM wallets ORDER BY id ASC")
     fun getAllWallets(): Flow<List<WalletEntity>>
 
-    @Query("SELECT * FROM wallets")
+    @Query("SELECT * FROM wallets ORDER BY id ASC")
     suspend fun getAllWalletsOnce(): List<WalletEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertWallet(wallet: WalletEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertWallets(wallets: List<WalletEntity>)
 
     @Update
     suspend fun updateWallet(wallet: WalletEntity)
 
     @Delete
     suspend fun deleteWallet(wallet: WalletEntity)
+
+    @Query("DELETE FROM wallets")
+    suspend fun deleteAllWallets()
 }
 
 @Dao
@@ -74,14 +89,23 @@ interface SavingsGoalDao {
     @Query("SELECT * FROM savings_goals ORDER BY id DESC")
     fun getAllGoals(): Flow<List<SavingsGoalEntity>>
 
+    @Query("SELECT * FROM savings_goals ORDER BY id DESC")
+    suspend fun getAllGoalsOnce(): List<SavingsGoalEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertGoal(goal: SavingsGoalEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertGoals(goals: List<SavingsGoalEntity>)
 
     @Update
     suspend fun updateGoal(goal: SavingsGoalEntity)
 
     @Delete
     suspend fun deleteGoal(goal: SavingsGoalEntity)
+
+    @Query("DELETE FROM savings_goals")
+    suspend fun deleteAllGoals()
 
     @Query("SELECT * FROM savings_goals WHERE reminderEnabled = 1 AND currentAmount < targetAmount")
     suspend fun getActiveReminderGoals(): List<SavingsGoalEntity>
