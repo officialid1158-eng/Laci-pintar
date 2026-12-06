@@ -1132,6 +1132,13 @@ fun HomeAiTab(
         }
 
         item {
+            SummaryChartCard(
+                periodLabel = periodLabel,
+                periodTransactions = filteredTransactions
+            )
+        }
+
+        item {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
                     "Pilih Sumber Dana / Tujuan Saldo:",
