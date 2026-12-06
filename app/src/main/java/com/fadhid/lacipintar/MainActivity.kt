@@ -280,48 +280,66 @@ fun LaciPintarApp() {
         }
     }
 
-    fun checkCategoryBudgetAlert(entity: TransactionEntity) {
+    fun checkBudgetAlerts(entity: TransactionEntity) {
         if (entity.type != "EXPENSE" || entity.category.equals("Transfer", ignoreCase = true)) return
+
         val catLimit = categoryBudgets.entries
             .find { it.key.equals(entity.category, ignoreCase = true) }
             ?.value ?: 0L
-        if (catLimit <= 0L) return
 
-        val cal = Calendar.getInstance().apply {
-            set(Calendar.DAY_OF_MONTH, 1)
-            set(Calendar.HOUR_OF_DAY, 0)
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
+        if (catLimit > 0L) {
+            val cal = Calendar.getInstance().apply {
+                set(Calendar.DAY_OF_MONTH, 1)
+                set(Calendar.HOUR_OF_DAY, 0)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }
+            val monthStart = cal.timeInMillis
+            cal.add(Calendar.MONTH, 1)
+            val monthEnd = cal.timeInMillis - 1L
+
+            val spentThisMonth = transactions
+                .filter {
+                    it.type == "EXPENSE" &&
+                        it.timestamp in monthStart..monthEnd &&
+                        it.category.equals(entity.category, ignoreCase = true)
+                }
+                .sumOf { it.amount } + entity.amount
+
+            val pct = ((spentThisMonth.toDouble() / catLimit.toDouble()) * 100).toInt()
+            when {
+                spentThisMonth > catLimit -> {
+                    Toast.makeText(
+                        context,
+                        "Anggaran ${entity.category} terlampaui ($pct%): ${formatRupiah(spentThisMonth)} / ${formatRupiah(catLimit)}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    return
+                }
+                pct >= 80 -> {
+                    Toast.makeText(
+                        context,
+                        "Anggaran ${entity.category} hampir habis ($pct%): ${formatRupiah(spentThisMonth)} / ${formatRupiah(catLimit)}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    return
+                }
+            }
         }
-        val monthStart = cal.timeInMillis
-        cal.add(Calendar.MONTH, 1)
-        val monthEnd = cal.timeInMillis - 1L
 
-        val spentThisMonth = transactions
-            .filter {
-                it.type == "EXPENSE" &&
-                    it.timestamp in monthStart..monthEnd &&
-                    it.category.equals(entity.category, ignoreCase = true)
-            }
-            .sumOf { it.amount } + entity.amount
-
-        val pct = ((spentThisMonth.toDouble() / catLimit.toDouble()) * 100).toInt()
-        when {
-            spentThisMonth > catLimit -> {
-                Toast.makeText(
-                    context,
-                    "Anggaran ${entity.category} terlampaui ($pct%): ${formatRupiah(spentThisMonth)} / ${formatRupiah(catLimit)}",
-                    Toast.LENGTH_LONG
-                ).show()
-            }
-            pct >= 80 -> {
-                Toast.makeText(
-                    context,
-                    "Anggaran ${entity.category} hampir habis ($pct%): ${formatRupiah(spentThisMonth)} / ${formatRupiah(catLimit)}",
-                    Toast.LENGTH_LONG
-                ).show()
-            }
+        val dailyInfo = DailyAllowanceHelper.calculate(
+            transactions = transactions,
+            monthlySpendingLimit = monthlySpendingLimit,
+            categoryBudgets = categoryBudgets,
+            extraTodayExpense = entity.amount
+        )
+        if (dailyInfo != null && dailyInfo.remainingToday < 0L) {
+            Toast.makeText(
+                context,
+                "Melewati jatah hari ini (${formatRupiah(dailyInfo.spentToday)} / ${formatRupiah(dailyInfo.dailyAllowance)})",
+                Toast.LENGTH_LONG
+            ).show()
         }
     }
 
@@ -340,7 +358,7 @@ fun LaciPintarApp() {
             }
             walletDao.updateWallet(targetWallet.copy(balance = updatedBalance))
         }
-        checkCategoryBudgetAlert(entity)
+        checkBudgetAlerts(entity)
     }
 
     suspend fun deleteTransactionAndRevertWallet(entity: TransactionEntity) {
@@ -797,6 +815,18 @@ fun HomeAiTab(
 ) {
     var expandAllCategories by remember { mutableStateOf(false) }
 
+    val dailyAllowanceInfo = remember(transactions, monthlySpendingLimit, categoryBudgets, selectedMonthOffset) {
+        if (selectedMonthOffset != 0) {
+            null
+        } else {
+            DailyAllowanceHelper.calculate(
+                transactions = transactions,
+                monthlySpendingLimit = monthlySpendingLimit,
+                categoryBudgets = categoryBudgets
+            )
+        }
+    }
+
     val (periodStart, periodEnd, periodLabel) = remember(selectedMonthOffset) {
         val idLocale = Locale("id", "ID")
         val cal = Calendar.getInstance().apply {
@@ -1033,6 +1063,12 @@ fun HomeAiTab(
             }
         }
 
+        if (dailyAllowanceInfo != null) {
+            item {
+                DailyAllowanceCard(info = dailyAllowanceInfo)
+            }
+        }
+
         item {
             Card(
                 shape = RoundedCornerShape(20.dp),
@@ -1207,6 +1243,131 @@ fun HomeAiTab(
         }
 
         item { Spacer(modifier = Modifier.height(24.dp)) }
+    }
+}
+
+@Composable
+private fun DailyAllowanceCard(info: DailyAllowanceInfo) {
+    val isOver = info.remainingToday < 0L
+    val ratio = when {
+        info.isMonthlyBudgetExhausted -> 1f
+        info.dailyAllowance > 0L -> (info.spentToday.toFloat() / info.dailyAllowance.toFloat()).coerceIn(0f, 1f)
+        info.spentToday > 0L -> 1f
+        else -> 0f
+    }
+    val statusColor = when {
+        info.isMonthlyBudgetExhausted || isOver -> MaterialTheme.colorScheme.error
+        ratio >= 0.8f -> Color(0xFFD97706)
+        else -> MaterialTheme.colorScheme.primary
+    }
+
+    Card(
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = if (info.isMonthlyBudgetExhausted || isOver) {
+                            MaterialTheme.colorScheme.errorContainer
+                        } else {
+                            MaterialTheme.colorScheme.primaryContainer
+                        },
+                        modifier = Modifier.size(38.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Today,
+                                contentDescription = "Jatah Hari Ini",
+                                modifier = Modifier.size(19.dp),
+                                tint = if (info.isMonthlyBudgetExhausted || isOver) {
+                                    MaterialTheme.colorScheme.onErrorContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                }
+                            )
+                        }
+                    }
+                    Column {
+                        Text(
+                            "Jatah Hari Ini",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            buildString {
+                                append("Sisa ${info.remainingDaysInMonth} hari bulan ini")
+                                if (info.isFromCategorySum) append(" • Dari anggaran kategori")
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        text = when {
+                            info.isMonthlyBudgetExhausted -> "Rp 0"
+                            isOver -> "- ${formatRupiah(-info.remainingToday)}"
+                            else -> formatRupiah(info.remainingToday)
+                        },
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = statusColor
+                    )
+                    Text(
+                        text = when {
+                            info.isMonthlyBudgetExhausted -> "Limit bulanan habis"
+                            isOver -> "Melewati jatah"
+                            else -> "Sisa aman hari ini"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = statusColor
+                    )
+                }
+            }
+
+            LinearProgressIndicator(
+                progress = { ratio },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(CircleShape),
+                color = statusColor
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    "Terpakai hari ini: ${formatRupiah(info.spentToday)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    "Jatah: ${formatRupiah(info.dailyAllowance)} / hari",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
     }
 }
 
