@@ -322,3 +322,273 @@ fun LaciPintarApp() {
                         Toast.LENGTH_LONG
                     ).show()
                     return
+                }
+                pct >= 80 -> {
+                    Toast.makeText(
+                        context,
+                        "Anggaran ${entity.category} hampir habis ($pct%): ${formatRupiah(spentThisMonth)} /${formatRupiah(catLimit)}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    return
+                }
+            }
+        }
+
+        val dailyInfo = DailyAllowanceHelper.calculate(
+            transactions = transactions,
+            monthlySpendingLimit = monthlySpendingLimit,
+            categoryBudgets = categoryBudgets,
+            extraTodayExpense = entity.amount
+        )
+        if (dailyInfo != null && dailyInfo.remainingToday < 0L) {
+            Toast.makeText(
+                context,
+                "Melewati jatah hari ini (${formatRupiah(dailyInfo.spentToday)} /${formatRupiah(dailyInfo.dailyAllowance)})",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    suspend fun recordTransactionWithWallet(entity: TransactionEntity) {
+        dao.insertTransaction(entity)
+        val allWallets = walletDao.getAllWalletsOnce()
+        val targetWallet = allWallets.find {
+            it.name.equals(entity.walletName, ignoreCase = true)
+        } ?: allWallets.find { it.name == selectedWalletName }
+
+        if (targetWallet != null) {
+            val updatedBalance = if (entity.type == "INCOME") {
+                targetWallet.balance + entity.amount
+            } else {
+                targetWallet.balance - entity.amount
+            }
+            walletDao.updateWallet(targetWallet.copy(balance = updatedBalance))
+        }
+        checkBudgetAlerts(entity)
+    }
+
+    suspend fun deleteTransactionAndRevertWallet(entity: TransactionEntity) {
+        dao.deleteTransaction(entity)
+        val allWallets = walletDao.getAllWalletsOnce()
+        val targetWallet = allWallets.find { it.name.equals(entity.walletName, ignoreCase = true) }
+        if (targetWallet != null) {
+            val revertedBalance = if (entity.type == "INCOME") {
+                targetWallet.balance - entity.amount
+            } else {
+                targetWallet.balance + entity.amount
+            }
+            walletDao.updateWallet(targetWallet.copy(balance = revertedBalance))
+        }
+    }
+
+    fun executeTextCommand(rawCommand: String, fromVoice: Boolean = false) {
+        val trimmed = rawCommand.trim()
+        if (trimmed.isBlank()) return
+
+        commandText = if (fromVoice) trimmed else ""
+
+        scope.launch {
+            isLoading = true
+            val walletNames = wallets.map { it.name }
+            val result = aiService.parseTextCommand("", trimmed, walletNames, selectedWalletName)
+            isLoading = false
+            result.onSuccess { entities ->
+                commandText = ""
+                selectedMonthOffset = 0
+                entities.forEach { recordTransactionWithWallet(it) }
+                val prefix = if (fromVoice) "Suara tercatat" else "Tercatat"
+                val msg = if (entities.size > 1) {
+                    "Transfer ${formatRupiah(entities.first().amount)}: ${entities[0].walletName} →${entities[1].walletName}"
+                } else {
+                    val entity = entities.first()
+                    "$prefix (${entity.walletName}):${entity.title}"
+                }
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            }.onFailure {
+                val errMsg = if (fromVoice) {
+                    "Terdengar: \"$trimmed\" — ${it.message ?: "Gagal memproses"}"
+                } else {
+                    it.message ?: "Gagal memproses"
+                }
+                Toast.makeText(context, errMsg, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    val voiceLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { activityResult ->
+        if (activityResult.resultCode == Activity.RESULT_OK) {
+            val spokenList = activityResult.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+            val spokenText = spokenList?.firstOrNull()?.trim().orEmpty()
+            if (spokenText.isNotBlank()) {
+                executeTextCommand(spokenText, fromVoice = true)
+            }
+        }
+    }
+
+    val cameraLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.TakePicturePreview()
+    ) { bitmap ->
+        if (bitmap != null) {
+            scope.launch {
+                isLoading = true
+                val result = aiService.parseReceiptImage("", bitmap, selectedWalletName)
+                isLoading = false
+                result.onSuccess { entity ->
+                    selectedMonthOffset = 0
+                    recordTransactionWithWallet(entity)
+                    Toast.makeText(context, "Struk dicatat (${entity.walletName}):${entity.title}", Toast.LENGTH_SHORT).show()
+                }.onFailure {
+                    Toast.makeText(context, it.message ?: "Gagal membaca struk", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    val galleryLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                isLoading = true
+                val bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    val source = ImageDecoder.createSource(context.contentResolver, uri)
+                    ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
+                        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    }
+                } else {
+                    @Suppress("DEPRECATION")
+                    MediaStore.Images.Media.getBitmap(context.contentResolver, uri)
+                }
+                val result = aiService.parseReceiptImage("", bitmap, selectedWalletName)
+                isLoading = false
+                result.onSuccess { entity ->
+                    selectedMonthOffset = 0
+                    recordTransactionWithWallet(entity)
+                    Toast.makeText(context, "Struk galeri dicatat (${entity.walletName}):${entity.title}", Toast.LENGTH_SHORT).show()
+                }.onFailure {
+                    Toast.makeText(context, it.message ?: "Gagal membaca struk", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = {
+                    Column {
+                        Text(DeveloperInfo.APP_NAME, fontWeight = FontWeight.Bold)
+                        Text(
+                            "Smart Offline Cashflow, E-Wallet & Savings",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                },
+                actions = {
+                    IconButton(onClick = { showBackupDialog = true }) {
+                        Icon(Icons.Rounded.SaveAlt, contentDescription = "Backup & Laporan")
+                    }
+                    IconButton(onClick = { showDeveloperDialog = true }) {
+                        Icon(Icons.Rounded.Info, contentDescription = "Tentang Developer")
+                    }
+                }
+            )
+        },
+        bottomBar = {
+            NavigationBar {
+                NavigationBarItem(
+                    selected = selectedTab == 0,
+                    onClick = { selectedTab = 0 },
+                    icon = { Icon(Icons.Rounded.Home, contentDescription = null) },
+                    label = { Text("Beranda") }
+                )
+                NavigationBarItem(
+                    selected = selectedTab == 1,
+                    onClick = { selectedTab = 1 },
+                    icon = { Icon(Icons.Rounded.AccountBalanceWallet, contentDescription = null) },
+                    label = { Text("Dompet & ATM") }
+                )
+                NavigationBarItem(
+                    selected = selectedTab == 2,
+                    onClick = { selectedTab = 2 },
+                    icon = { Icon(Icons.Rounded.Savings, contentDescription = null) },
+                    label = { Text("Nabung") }
+                )
+            }
+        }
+    ) { innerPadding ->
+        when (selectedTab) {
+            0 -> HomeAiTab(
+                modifier = Modifier.padding(innerPadding),
+                transactions = transactions,
+                wallets = wallets,
+                selectedWalletName = selectedWalletName,
+                onSelectWallet = { selectedWalletName = it },
+                selectedMonthOffset = selectedMonthOffset,
+                onPrevMonth = { selectedMonthOffset -= 1 },
+                onNextMonth = { if (selectedMonthOffset < 0) selectedMonthOffset += 1 },
+                onResetCurrentMonth = { selectedMonthOffset = 0 },
+                monthlySpendingLimit = monthlySpendingLimit,
+                onOpenLimitDialog = { showLimitDialog = true },
+                categoryBudgets = categoryBudgets,
+                onOpenCategoryBudgetSheet = { showCategoryBudgetSheet = true },
+                commandText = commandText,
+                onCommandChange = { commandText = it },
+                isLoading = isLoading,
+                onSendCommand = { executeTextCommand(commandText, fromVoice = false) },
+                onVoiceCommand = {
+                    val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                        putExtra(RecognizerIntent.EXTRA_LANGUAGE, "id-ID")
+                        putExtra(RecognizerIntent.EXTRA_PROMPT, "Ucapkan transaksi, cth: beli nasi goreng 15 ribu pakai DANA")
+                    }
+                    try {
+                        voiceLauncher.launch(intent)
+                    } catch (e: Exception) {
+                        Toast.makeText(context, "Input suara tidak didukung di perangkat ini", Toast.LENGTH_SHORT).show()
+                    }
+                },
+                onScanCamera = { cameraLauncher.launch(null) },
+                onPickGallery = {
+                    galleryLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                },
+                onDeleteTransaction = { item ->
+                    scope.launch { deleteTransactionAndRevertWallet(item) }
+                }
+            )
+
+            1 -> WalletsTab(
+                modifier = Modifier.padding(innerPadding),
+                wallets = wallets,
+                onAddWallet = { name, type, balance ->
+                    scope.launch {
+                        walletDao.insertWallet(WalletEntity(name = name, type = type, balance = balance))
+                    }
+                },
+                onUpdateBalance = { wallet, newBalance ->
+                    scope.launch {
+                        walletDao.updateWallet(wallet.copy(balance = newBalance))
+                        Toast.makeText(context, "Saldo ${wallet.name} diperbarui", Toast.LENGTH_SHORT).show()
+                    }
+                },
+                onDeleteWallet = { wallet ->
+                    scope.launch { walletDao.deleteWallet(wallet) }
+                }
+            )
+
+            2 -> SavingsTab(
+                modifier = Modifier.padding(innerPadding),
+                goals = savingsGoals,
+                wallets = wallets,
+                onCreateGoal = { title, target, reminder, intervalDays ->
+                    scope.launch {
+                        savingsDao.insertGoal(
+                            SavingsGoalEntity(
+                                title = title,
+                                targetAmount = target,
+                                currentAmount = 0L,
+                                reminderEnabled = reminder,
+                                reminderIntervalDays = intervalDays.coerceAt
