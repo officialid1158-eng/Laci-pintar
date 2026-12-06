@@ -51,7 +51,6 @@ import com.fadhid.lacipintar.data.AppDatabase
 import com.fadhid.lacipintar.data.SavingsGoalEntity
 import com.fadhid.lacipintar.data.TransactionEntity
 import com.fadhid.lacipintar.data.WalletEntity
-import com.fadhid.lacipintar.developerinfo.DeveloperInfo
 import com.fadhid.lacipintar.ui.theme.LaciPintarTheme
 import com.fadhid.lacipintar.worker.DailyReminderWorker
 import kotlinx.coroutines.Dispatchers
@@ -62,6 +61,18 @@ import org.json.JSONObject
 import java.text.NumberFormat
 import java.text.SimpleDateFormat
 import java.util.*
+
+private object DevMeta {
+    const val APP_NAME = "Laci Pintar"
+    const val APP_VERSION = "3.0.0 (Android 10+)"
+    const val DEVELOPER_NAME = "Muhammad Firman Fadhlullah"
+    const val EMAIL = "officialid1158@gmail.com"
+    const val IG_PRIMARY = "zad.f__"
+    const val IG_PRIMARY_URL = "https://instagram.com/zad.f__"
+    const val IG_SECONDARY = "frdhzz.dev"
+    const val IG_SECONDARY_URL = "https://instagram.com/frdhzz.dev"
+    const val PHONE = ""
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -480,7 +491,7 @@ fun LaciPintarApp() {
             TopAppBar(
                 title = {
                     Column {
-                        Text(DeveloperInfo.APP_NAME, fontWeight = FontWeight.Bold)
+                        Text(DevMeta.APP_NAME, fontWeight = FontWeight.Bold)
                         Text(
                             "Smart Offline Cashflow, E-Wallet & Savings",
                             style = MaterialTheme.typography.labelSmall,
@@ -2302,7 +2313,7 @@ fun DeveloperAboutDialog(context: Context, onDismiss: () -> Unit) {
                         }
 
                         Text(
-                            text = DeveloperInfo.APP_NAME,
+                            text = DevMeta.APP_NAME,
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.ExtraBold,
                             color = MaterialTheme.colorScheme.onSurface
@@ -2313,7 +2324,7 @@ fun DeveloperAboutDialog(context: Context, onDismiss: () -> Unit) {
                             color = MaterialTheme.colorScheme.primary
                         ) {
                             Text(
-                                text = "Versi ${DeveloperInfo.APP_VERSION}",
+                                text = "Versi ${DevMeta.APP_VERSION}",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onPrimary,
@@ -2369,4 +2380,370 @@ fun DeveloperAboutDialog(context: Context, onDismiss: () -> Unit) {
                                     )
                                 }
                             }
-                            Column(modifier =
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = DevMeta.DEVELOPER_NAME,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "Android & Kotlin Developer",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+
+                    if (DevMeta.EMAIL.isNotBlank() ||
+                        DevMeta.IG_PRIMARY.isNotBlank() ||
+                        DevMeta.IG_SECONDARY.isNotBlank() ||
+                        DevMeta.PHONE.isNotBlank()
+                    ) {
+                        Text(
+                            text = "KONTAK & SOSIAL",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                    }
+
+                    if (DevMeta.EMAIL.isNotBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable {
+                                    runCatching {
+                                        val intent = Intent(
+                                            Intent.ACTION_SENDTO,
+                                            Uri.parse("mailto:${DevMeta.EMAIL}")
+                                        )
+                                        context.startActivity(intent)
+                                    }.onFailure {
+                                        Toast.makeText(context, "Aplikasi email tidak ditemukan", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp)
+                            ) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Email,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Email",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = DevMeta.EMAIL,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                                TextButton(
+                                    onClick = {
+                                        clipboardManager.setText(AnnotatedString(DevMeta.EMAIL))
+                                        Toast.makeText(context, "Email disalin", Toast.LENGTH_SHORT).show()
+                                    }
+                                ) {
+                                    Text("Salin", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                    }
+
+                    if (DevMeta.IG_PRIMARY.isNotBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable {
+                                    runCatching {
+                                        val intent = Intent(
+                                            Intent.ACTION_VIEW,
+                                            Uri.parse(DevMeta.IG_PRIMARY_URL)
+                                        )
+                                        context.startActivity(intent)
+                                    }.onFailure {
+                                        Toast.makeText(context, "Browser tidak ditemukan", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp)
+                            ) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.AlternateEmail,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Instagram Utama",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = "@${DevMeta.IG_PRIMARY}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.Rounded.ChevronRight,
+                                    contentDescription = "Buka Instagram Utama",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    if (DevMeta.IG_SECONDARY.isNotBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable {
+                                    runCatching {
+                                        val intent = Intent(
+                                            Intent.ACTION_VIEW,
+                                            Uri.parse(DevMeta.IG_SECONDARY_URL)
+                                        )
+                                        context.startActivity(intent)
+                                    }.onFailure {
+                                        Toast.makeText(context, "Browser tidak ditemukan", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp)
+                            ) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.AlternateEmail,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Instagram Kedua",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = "@${DevMeta.IG_SECONDARY}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.Rounded.ChevronRight,
+                                    contentDescription = "Buka Instagram Kedua",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    if (DevMeta.PHONE.isNotBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable {
+                                    runCatching {
+                                        val intent = Intent(
+                                            Intent.ACTION_DIAL,
+                                            Uri.parse("tel:+${DevMeta.PHONE}")
+                                        )
+                                        context.startActivity(intent)
+                                    }
+                                }
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp)
+                            ) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Call,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Telepon",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = "+${DevMeta.PHONE}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.Rounded.ChevronRight,
+                                    contentDescription = "Hubungi",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(4.dp))
+
+                    Button(
+                        onClick = onDismiss,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(46.dp)
+                    ) {
+                        Text("Tutup", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fun buildBackupJson(
+    wallets: List<WalletEntity>,
+    transactions: List<TransactionEntity>,
+    goals: List<SavingsGoalEntity>,
+    monthlySpendingLimit: Long,
+    categoryBudgets: Map<String, Long>
+): String {
+    val root = JSONObject().apply {
+        put("app", "LaciPintar")
+        put("version", 3)
+        put("exportedAt", System.currentTimeMillis())
+        put("monthlySpendingLimit", monthlySpendingLimit)
+        put("categoryBudgets", CategoryBudgetHelper.categoryBudgetsToJson(categoryBudgets))
+    }
+
+    val walletsArr = JSONArray()
+    wallets.forEach { w ->
+        walletsArr.put(JSONObject().apply {
+            put("name", w.name)
+            put("type", w.type)
+            put("balance", w.balance)
+        })
+    }
+    root.put("wallets", walletsArr)
+
+    val txArr = JSONArray()
+    transactions.forEach { t ->
+        txArr.put(JSONObject().apply {
+            put("title", t.title)
+            put("amount", t.amount)
+            put("type", t.type)
+            put("category", t.category)
+            put("walletName", t.walletName)
+            put("timestamp", t.timestamp)
+        })
+    }
+    root.put("transactions", txArr)
+
+    val goalsArr = JSONArray()
+    goals.forEach { g ->
+        goalsArr.put(JSONObject().apply {
+            put("title", g.title)
+            put("targetAmount", g.targetAmount)
+            put("currentAmount", g.currentAmount)
+            put("reminderEnabled", g.reminderEnabled)
+            put("reminderIntervalDays", g.reminderIntervalDays)
+            put("lastRemindedAt", g.lastRemindedAt)
+        })
+    }
+    root.put("savingsGoals", goalsArr)
+
+    return root.toString(2)
+}
+
+fun buildTransactionsCsv(transactions: List<TransactionEntity>): String {
+    val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
+    val sb = StringBuilder("\uFEFFTanggal,Judul,Tipe,Kategori,Dompet,Nominal\n")
+    transactions.forEach { t ->
+        val dateStr = dateFormat.format(Date(t.timestamp))
+        val safeTitle = "\"${t.title.replace("\"", "\"\"")}\""
+        val safeCat = "\"${t.category.replace("\"", "\"\"")}\""
+        val safeWallet = "\"${t.walletName.replace("\"", "\"\"")}\""
+        val typeLabel = if (t.type == "INCOME") "Pemasukan" else "Pengeluaran"
+        sb.append("$dateStr,$safeTitle,$typeLabel,$safeCat,$safeWallet,${t.amount}\n")
+    }
+    return sb.toString()
+}
+
+fun formatRupiah(amount: Long): String {
+    val format = NumberFormat.getCurrencyInstance(Locale("id", "ID"))
+    format.maximumFractionDigits = 0
+    return format.format(amount)
+}
