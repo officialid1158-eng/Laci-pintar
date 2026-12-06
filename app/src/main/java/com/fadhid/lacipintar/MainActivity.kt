@@ -33,6 +33,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -91,11 +92,15 @@ fun LaciPintarApp() {
     var monthlySpendingLimit by remember {
         mutableLongStateOf(prefs.getLong("monthly_spending_limit", 0L))
     }
+    var categoryBudgets by remember {
+        mutableStateOf(CategoryBudgetHelper.loadCategoryBudgets(prefs))
+    }
     var commandText by remember { mutableStateOf("") }
     var isLoading by remember { mutableStateOf(false) }
     var showDeveloperDialog by remember { mutableStateOf(false) }
     var showBackupDialog by remember { mutableStateOf(false) }
     var showLimitDialog by remember { mutableStateOf(false) }
+    var showCategoryBudgetSheet by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         if (!prefs.getBoolean("wallets_initialized", false)) {
@@ -136,7 +141,13 @@ fun LaciPintarApp() {
                     val allWallets = walletDao.getAllWalletsOnce()
                     val allTransactions = dao.getAllTransactionsOnce()
                     val allGoals = savingsDao.getAllGoalsOnce()
-                    val jsonContent = buildBackupJson(allWallets, allTransactions, allGoals, monthlySpendingLimit)
+                    val jsonContent = buildBackupJson(
+                        allWallets,
+                        allTransactions,
+                        allGoals,
+                        monthlySpendingLimit,
+                        categoryBudgets
+                    )
                     withContext(Dispatchers.IO) {
                         context.contentResolver.openOutputStream(uri)?.use { stream ->
                             stream.write(jsonContent.toByteArray(Charsets.UTF_8))
@@ -226,6 +237,13 @@ fun LaciPintarApp() {
                         monthlySpendingLimit = restoredLimit
                         prefs.edit().putLong("monthly_spending_limit", restoredLimit).apply()
                     }
+                    if (root.has("categoryBudgets")) {
+                        val restoredCatBudgets = CategoryBudgetHelper.jsonToCategoryBudgets(
+                            root.optJSONObject("categoryBudgets")
+                        )
+                        categoryBudgets = restoredCatBudgets
+                        CategoryBudgetHelper.saveCategoryBudgets(prefs, restoredCatBudgets)
+                    }
                     prefs.edit().putBoolean("wallets_initialized", true).apply()
                     DailyReminderWorker.scheduleDailyCheck(context)
 
@@ -262,6 +280,51 @@ fun LaciPintarApp() {
         }
     }
 
+    fun checkCategoryBudgetAlert(entity: TransactionEntity) {
+        if (entity.type != "EXPENSE" || entity.category.equals("Transfer", ignoreCase = true)) return
+        val catLimit = categoryBudgets.entries
+            .find { it.key.equals(entity.category, ignoreCase = true) }
+            ?.value ?: 0L
+        if (catLimit <= 0L) return
+
+        val cal = Calendar.getInstance().apply {
+            set(Calendar.DAY_OF_MONTH, 1)
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val monthStart = cal.timeInMillis
+        cal.add(Calendar.MONTH, 1)
+        val monthEnd = cal.timeInMillis - 1L
+
+        val spentThisMonth = transactions
+            .filter {
+                it.type == "EXPENSE" &&
+                    it.timestamp in monthStart..monthEnd &&
+                    it.category.equals(entity.category, ignoreCase = true)
+            }
+            .sumOf { it.amount } + entity.amount
+
+        val pct = ((spentThisMonth.toDouble() / catLimit.toDouble()) * 100).toInt()
+        when {
+            spentThisMonth > catLimit -> {
+                Toast.makeText(
+                    context,
+                    "Anggaran ${entity.category} terlampaui ($pct%): ${formatRupiah(spentThisMonth)} / ${formatRupiah(catLimit)}",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+            pct >= 80 -> {
+                Toast.makeText(
+                    context,
+                    "Anggaran ${entity.category} hampir habis ($pct%): ${formatRupiah(spentThisMonth)} / ${formatRupiah(catLimit)}",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
     suspend fun recordTransactionWithWallet(entity: TransactionEntity) {
         dao.insertTransaction(entity)
         val allWallets = walletDao.getAllWalletsOnce()
@@ -277,6 +340,7 @@ fun LaciPintarApp() {
             }
             walletDao.updateWallet(targetWallet.copy(balance = updatedBalance))
         }
+        checkCategoryBudgetAlert(entity)
     }
 
     suspend fun deleteTransactionAndRevertWallet(entity: TransactionEntity) {
@@ -297,11 +361,7 @@ fun LaciPintarApp() {
         val trimmed = rawCommand.trim()
         if (trimmed.isBlank()) return
 
-        if (fromVoice) {
-            commandText = trimmed
-        } else {
-            commandText = ""
-        }
+        commandText = if (fromVoice) trimmed else ""
 
         scope.launch {
             isLoading = true
@@ -449,6 +509,8 @@ fun LaciPintarApp() {
                 onResetCurrentMonth = { selectedMonthOffset = 0 },
                 monthlySpendingLimit = monthlySpendingLimit,
                 onOpenLimitDialog = { showLimitDialog = true },
+                categoryBudgets = categoryBudgets,
+                onOpenCategoryBudgetSheet = { showCategoryBudgetSheet = true },
                 commandText = commandText,
                 onCommandChange = { commandText = it },
                 isLoading = isLoading,
@@ -564,6 +626,20 @@ fun LaciPintarApp() {
                 }
             )
         }
+    }
+
+    if (showCategoryBudgetSheet) {
+        CategoryBudgetBottomSheet(
+            transactions = transactions,
+            currentBudgets = categoryBudgets,
+            onDismiss = { showCategoryBudgetSheet = false },
+            onSaveBudgets = { updatedBudgets ->
+                categoryBudgets = updatedBudgets
+                CategoryBudgetHelper.saveCategoryBudgets(prefs, updatedBudgets)
+                showCategoryBudgetSheet = false
+                Toast.makeText(context, "Anggaran kategori berhasil disimpan!", Toast.LENGTH_SHORT).show()
+            }
+        )
     }
 
     if (showLimitDialog) {
@@ -689,6 +765,12 @@ fun LaciPintarApp() {
     }
 }
 
+private data class CategoryBudgetDisplayItem(
+    val category: String,
+    val spent: Long,
+    val limit: Long
+)
+
 @Composable
 fun HomeAiTab(
     modifier: Modifier = Modifier,
@@ -702,6 +784,8 @@ fun HomeAiTab(
     onResetCurrentMonth: () -> Unit,
     monthlySpendingLimit: Long,
     onOpenLimitDialog: () -> Unit,
+    categoryBudgets: Map<String, Long>,
+    onOpenCategoryBudgetSheet: () -> Unit,
     commandText: String,
     onCommandChange: (String) -> Unit,
     isLoading: Boolean,
@@ -711,6 +795,8 @@ fun HomeAiTab(
     onPickGallery: () -> Unit,
     onDeleteTransaction: (TransactionEntity) -> Unit
 ) {
+    var expandAllCategories by remember { mutableStateOf(false) }
+
     val (periodStart, periodEnd, periodLabel) = remember(selectedMonthOffset) {
         val idLocale = Locale("id", "ID")
         val cal = Calendar.getInstance().apply {
@@ -737,13 +823,62 @@ fun HomeAiTab(
     val totalIncome = filteredTransactions.filter { it.type == "INCOME" && it.category != "Transfer" }.sumOf { it.amount }
     val totalExpense = filteredTransactions.filter { it.type == "EXPENSE" && it.category != "Transfer" }.sumOf { it.amount }
 
-    val topCategories = remember(filteredTransactions) {
+    val categoryDisplayItems = remember(filteredTransactions, categoryBudgets) {
+        val spentByLower = mutableMapOf<String, Long>()
+        val canonicalNames = linkedMapOf<String, String>()
+
+        categoryBudgets.keys.forEach { cat ->
+            canonicalNames[cat.lowercase(Locale.getDefault())] = cat
+        }
+
         filteredTransactions
-            .filter { it.type == "EXPENSE" && it.category != "Transfer" }
-            .groupBy { it.category }
-            .map { (cat, list) -> cat to list.sumOf { it.amount } }
-            .sortedByDescending { it.second }
-            .take(3)
+            .filter {
+                it.type == "EXPENSE" &&
+                    !it.category.equals("Transfer", ignoreCase = true) &&
+                    !it.category.equals("Tabungan", ignoreCase = true)
+            }
+            .forEach { tx ->
+                val rawCat = tx.category.ifBlank { "Lainnya" }
+                val key = rawCat.lowercase(Locale.getDefault())
+                if (!canonicalNames.containsKey(key)) {
+                    canonicalNames[key] = rawCat.replaceFirstChar {
+                        if (it.isLowerCase()) it.titlecase(Locale("id", "ID")) else it.toString()
+                    }
+                }
+                spentByLower[key] = (spentByLower[key] ?: 0L) + tx.amount
+            }
+
+        if (canonicalNames.isEmpty()) {
+            listOf("Makanan", "Transport", "Belanja").forEach { defaultCat ->
+                canonicalNames[defaultCat.lowercase(Locale.getDefault())] = defaultCat
+            }
+        }
+
+        canonicalNames.map { (lowerKey, displayName) ->
+            val limit = categoryBudgets.entries
+                .find { it.key.equals(displayName, ignoreCase = true) }
+                ?.value ?: 0L
+            val spent = spentByLower[lowerKey] ?: 0L
+            CategoryBudgetDisplayItem(
+                category = displayName,
+                spent = spent,
+                limit = limit
+            )
+        }.sortedWith(
+            compareByDescending<CategoryBudgetDisplayItem> { it.limit > 0L }
+                .thenByDescending {
+                    if (it.limit > 0L) it.spent.toDouble() / it.limit.toDouble() else 0.0
+                }
+                .thenByDescending { it.spent }
+        )
+    }
+
+    val visibleCategoryItems = remember(categoryDisplayItems, expandAllCategories) {
+        if (expandAllCategories || categoryDisplayItems.size <= 3) {
+            categoryDisplayItems
+        } else {
+            categoryDisplayItems.take(3)
+        }
     }
 
     LazyColumn(
@@ -898,39 +1033,62 @@ fun HomeAiTab(
             }
         }
 
-        if (topCategories.isNotEmpty()) {
-            item {
-                Card(
-                    shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-                    modifier = Modifier.fillMaxWidth()
+        item {
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            "Pengeluaran Terbesar ($periodLabel)",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold
-                        )
-                        topCategories.forEach { (category, amount) ->
-                            val share = if (totalExpense > 0L) ((amount.toDouble() / totalExpense.toDouble()) * 100).toInt() else 0
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    "$category ($share%)",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Text(
-                                    formatRupiah(amount),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
+                        Column {
+                            Text(
+                                "Anggaran Kategori",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                "Pantau pos pengeluaran $periodLabel",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        FilledTonalButton(
+                            onClick = onOpenCategoryBudgetSheet,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                            modifier = Modifier.height(32.dp)
+                        ) {
+                            Icon(Icons.Rounded.Tune, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Atur", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+
+                    visibleCategoryItems.forEach { item ->
+                        CategoryBudgetProgressRow(item = item)
+                    }
+
+                    if (categoryDisplayItems.size > 3) {
+                        TextButton(
+                            onClick = { expandAllCategories = !expandAllCategories },
+                            modifier = Modifier.align(Alignment.CenterHorizontally),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
+                        ) {
+                            Text(
+                                if (expandAllCategories) {
+                                    "Tampilkan Lebih Sedikit"
+                                } else {
+                                    "Lihat Semua Kategori (${categoryDisplayItems.size})"
+                                },
+                                style = MaterialTheme.typography.labelSmall
+                            )
                         }
                     }
                 }
@@ -1049,6 +1207,285 @@ fun HomeAiTab(
         }
 
         item { Spacer(modifier = Modifier.height(24.dp)) }
+    }
+}
+
+@Composable
+private fun CategoryBudgetProgressRow(item: CategoryBudgetDisplayItem) {
+    val hasLimit = item.limit > 0L
+    val ratio = if (hasLimit) (item.spent.toFloat() / item.limit.toFloat()).coerceIn(0f, 1f) else 0f
+    val percent = if (hasLimit) ((item.spent.toDouble() / item.limit.toDouble()) * 100).toInt() else 0
+
+    val progressColor = when {
+        !hasLimit -> MaterialTheme.colorScheme.primary
+        percent >= 100 -> MaterialTheme.colorScheme.error
+        percent >= 80 -> Color(0xFFD97706)
+        else -> MaterialTheme.colorScheme.primary
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Surface(
+            shape = CircleShape,
+            color = if (hasLimit && percent >= 100) {
+                MaterialTheme.colorScheme.errorContainer
+            } else {
+                MaterialTheme.colorScheme.secondaryContainer
+            },
+            modifier = Modifier.size(38.dp)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = CategoryBudgetHelper.getCategoryIcon(item.category),
+                    contentDescription = item.category,
+                    modifier = Modifier.size(19.dp),
+                    tint = if (hasLimit && percent >= 100) {
+                        MaterialTheme.colorScheme.onErrorContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSecondaryContainer
+                    }
+                )
+            }
+        }
+
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    item.category,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                if (hasLimit) {
+                    Text(
+                        "${formatRupiah(item.spent)} / ${formatRupiah(item.limit)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Medium,
+                        color = if (percent >= 80) progressColor else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    Text(
+                        "${formatRupiah(item.spent)} • Tanpa batas",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            if (hasLimit) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    LinearProgressIndicator(
+                        progress = { ratio },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(6.dp)
+                            .clip(CircleShape),
+                        color = progressColor
+                    )
+                    Text(
+                        "$percent%",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = progressColor
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun CategoryBudgetBottomSheet(
+    transactions: List<TransactionEntity>,
+    currentBudgets: Map<String, Long>,
+    onDismiss: () -> Unit,
+    onSaveBudgets: (Map<String, Long>) -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    val allCategories = remember(transactions, currentBudgets) {
+        val ordered = linkedMapOf<String, String>()
+        CategoryBudgetHelper.DEFAULT_CATEGORIES.forEach { cat ->
+            ordered[cat.lowercase(Locale.getDefault())] = cat
+        }
+        currentBudgets.keys.forEach { cat ->
+            val key = cat.lowercase(Locale.getDefault())
+            if (!ordered.containsKey(key)) ordered[key] = cat
+        }
+        transactions
+            .filter {
+                it.type == "EXPENSE" &&
+                    !it.category.equals("Transfer", ignoreCase = true) &&
+                    !it.category.equals("Tabungan", ignoreCase = true)
+            }
+            .forEach { tx ->
+                val raw = tx.category.trim()
+                val key = raw.lowercase(Locale.getDefault())
+                if (raw.isNotBlank() && !ordered.containsKey(key)) {
+                    ordered[key] = raw.replaceFirstChar {
+                        if (it.isLowerCase()) it.titlecase(Locale("id", "ID")) else it.toString()
+                    }
+                }
+            }
+        ordered.values.toList()
+    }
+
+    val inputMap = remember(allCategories, currentBudgets) {
+        mutableStateMapOf<String, String>().apply {
+            allCategories.forEach { cat ->
+                val existing = currentBudgets.entries
+                    .find { it.key.equals(cat, ignoreCase = true) }
+                    ?.value ?: 0L
+                put(cat, if (existing > 0L) existing.toString() else "")
+            }
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "Atur Anggaran Kategori",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        "Opsional — kosongkan jika kategori tidak perlu dibatasi",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Tutup")
+                }
+            }
+
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                items(allCategories, key = { it }) { category ->
+                    val suggested = remember(transactions, category) {
+                        CategoryBudgetHelper.suggestLastMonthBudget(transactions, category)
+                    }
+                    val currentText = inputMap[category].orEmpty()
+
+                    Card(
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = CategoryBudgetHelper.getCategoryIcon(category),
+                                            contentDescription = category,
+                                            modifier = Modifier.size(18.dp),
+                                            tint = MaterialTheme.colorScheme.onSecondaryContainer
+                                        )
+                                    }
+                                }
+                                Text(
+                                    category,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                OutlinedTextField(
+                                    value = currentText,
+                                    onValueChange = { raw ->
+                                        inputMap[category] = raw.filter { it.isDigit() }
+                                    },
+                                    modifier = Modifier.width(160.dp),
+                                    singleLine = true,
+                                    prefix = { Text("Rp ") },
+                                    placeholder = { Text("Tanpa batas", style = MaterialTheme.typography.labelSmall) },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    shape = RoundedCornerShape(12.dp)
+                                )
+                            }
+
+                            if (suggested > 0L) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End
+                                ) {
+                                    AssistChip(
+                                        onClick = { inputMap[category] = suggested.toString() },
+                                        label = {
+                                            Text(
+                                                "Saran bulan lalu: ${formatRupiah(suggested)}",
+                                                style = MaterialTheme.typography.labelSmall
+                                            )
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Button(
+                onClick = {
+                    val result = linkedMapOf<String, Long>()
+                    allCategories.forEach { cat ->
+                        val amount = inputMap[cat]?.toLongOrNull() ?: 0L
+                        if (amount > 0L) {
+                            result[cat] = amount
+                        }
+                    }
+                    onSaveBudgets(result)
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Text("Simpan Anggaran", fontWeight = FontWeight.Bold)
+            }
+        }
     }
 }
 
@@ -1588,7 +2025,7 @@ fun TransactionRow(item: TransactionEntity, onDelete: () -> Unit) {
             item.category.equals("Tabungan", ignoreCase = true) || combined.contains("nabung") -> Icons.Rounded.Savings
             item.category.equals("Transfer", ignoreCase = true) || combined.contains("transfer") -> Icons.Rounded.SwapHoriz
             isIncome -> Icons.Rounded.Payments
-            else -> Icons.Rounded.AccountBalanceWallet
+            else -> CategoryBudgetHelper.getCategoryIcon(item.category)
         }
     }
 
@@ -1734,13 +2171,15 @@ fun buildBackupJson(
     wallets: List<WalletEntity>,
     transactions: List<TransactionEntity>,
     goals: List<SavingsGoalEntity>,
-    monthlySpendingLimit: Long
+    monthlySpendingLimit: Long,
+    categoryBudgets: Map<String, Long>
 ): String {
     val root = JSONObject().apply {
         put("app", "LaciPintar")
-        put("version", 2)
+        put("version", 3)
         put("exportedAt", System.currentTimeMillis())
         put("monthlySpendingLimit", monthlySpendingLimit)
+        put("categoryBudgets", CategoryBudgetHelper.categoryBudgetsToJson(categoryBudgets))
     }
 
     val walletsArr = JSONArray()
