@@ -17,7 +17,9 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -35,11 +37,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 import com.fadhid.lacipintar.ai.GeminiAiService
 import com.fadhid.lacipintar.data.AppDatabase
 import com.fadhid.lacipintar.data.SavingsGoalEntity
@@ -917,7 +923,6 @@ fun HomeAiTab(
             .padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // 1. Navigasi Bulan
         item {
             Card(
                 shape = RoundedCornerShape(16.dp),
@@ -959,7 +964,6 @@ fun HomeAiTab(
             }
         }
 
-        // 2. Kartu Total Saldo & Ringkasan Bulan Ini
         item {
             ElevatedCard(
                 shape = RoundedCornerShape(24.dp),
@@ -1065,7 +1069,6 @@ fun HomeAiTab(
             }
         }
 
-        // 3. Area Catat Cepat (Dinaikkan ke atas agar langsung terlihat tanpa scroll)
         item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
@@ -1149,14 +1152,12 @@ fun HomeAiTab(
             }
         }
 
-        // 4. Kartu Jatah Hari Ini
         if (dailyAllowanceInfo != null) {
             item {
                 DailyAllowanceCard(info = dailyAllowanceInfo)
             }
         }
 
-        // 5. Kartu Anggaran Kategori
         item {
             Card(
                 shape = RoundedCornerShape(20.dp),
@@ -1219,7 +1220,6 @@ fun HomeAiTab(
             }
         }
 
-        // 6. Kartu Grafik Ringkas
         item {
             SummaryChartCard(
                 periodLabel = periodLabel,
@@ -1227,7 +1227,6 @@ fun HomeAiTab(
             )
         }
 
-        // 7. Riwayat Transaksi
         item {
             Text(
                 "Riwayat $periodLabel (${filteredTransactions.size})",
@@ -1386,4 +1385,833 @@ private fun DailyAllowanceCard(info: DailyAllowanceInfo) {
 private fun CategoryBudgetProgressRow(item: CategoryBudgetDisplayItem) {
     val hasLimit = item.limit > 0L
     val ratio = if (hasLimit) (item.spent.toFloat() / item.limit.toFloat()).coerceIn(0f, 1f) else 0f
-    val
+    val percent = if (hasLimit) ((item.spent.toDouble() / item.limit.toDouble()) * 100).toInt() else 0
+
+    val progressColor = when {
+        !hasLimit -> MaterialTheme.colorScheme.primary
+        percent >= 100 -> MaterialTheme.colorScheme.error
+        percent >= 80 -> Color(0xFFD97706)
+        else -> MaterialTheme.colorScheme.primary
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Surface(
+            shape = CircleShape,
+            color = if (hasLimit && percent >= 100) {
+                MaterialTheme.colorScheme.errorContainer
+            } else {
+                MaterialTheme.colorScheme.secondaryContainer
+            },
+            modifier = Modifier.size(38.dp)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = CategoryBudgetHelper.getCategoryIcon(item.category),
+                    contentDescription = item.category,
+                    modifier = Modifier.size(19.dp),
+                    tint = if (hasLimit && percent >= 100) {
+                        MaterialTheme.colorScheme.onErrorContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSecondaryContainer
+                    }
+                )
+            }
+        }
+
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    item.category,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                if (hasLimit) {
+                    Text(
+                        "${formatRupiah(item.spent)} / ${formatRupiah(item.limit)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Medium,
+                        color = if (percent >= 80) progressColor else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    Text(
+                        "${formatRupiah(item.spent)} • Tanpa batas",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            if (hasLimit) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    LinearProgressIndicator(
+                        progress = { ratio },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(6.dp)
+                            .clip(CircleShape),
+                        color = progressColor
+                    )
+                    Text(
+                        "$percent%",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = progressColor
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun CategoryBudgetBottomSheet(
+    transactions: List<TransactionEntity>,
+    currentBudgets: Map<String, Long>,
+    onDismiss: () -> Unit,
+    onSaveBudgets: (Map<String, Long>) -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    val allCategories = remember(transactions, currentBudgets) {
+        val ordered = linkedMapOf<String, String>()
+        CategoryBudgetHelper.DEFAULT_CATEGORIES.forEach { cat ->
+            ordered[cat.lowercase(Locale.getDefault())] = cat
+        }
+        currentBudgets.keys.forEach { cat ->
+            val key = cat.lowercase(Locale.getDefault())
+            if (!ordered.containsKey(key)) ordered[key] = cat
+        }
+        transactions
+            .filter {
+                it.type == "EXPENSE" &&
+                    !it.category.equals("Transfer", ignoreCase = true) &&
+                    !it.category.equals("Tabungan", ignoreCase = true)
+            }
+            .forEach { tx ->
+                val raw = tx.category.trim()
+                val key = raw.lowercase(Locale.getDefault())
+                if (raw.isNotBlank() && !ordered.containsKey(key)) {
+                    ordered[key] = raw.replaceFirstChar {
+                        if (it.isLowerCase()) it.titlecase(Locale("id", "ID")) else it.toString()
+                    }
+                }
+            }
+        ordered.values.toList()
+    }
+
+    val inputMap = remember(allCategories, currentBudgets) {
+        mutableStateMapOf<String, String>().apply {
+            allCategories.forEach { cat ->
+                val existing = currentBudgets.entries
+                    .find { it.key.equals(cat, ignoreCase = true) }
+                    ?.value ?: 0L
+                put(cat, if (existing > 0L) existing.toString() else "")
+            }
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "Atur Anggaran Kategori",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        "Opsional — kosongkan jika kategori tidak perlu dibatasi",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Tutup")
+                }
+            }
+
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                items(allCategories, key = { it }) { category ->
+                    val suggested = remember(transactions, category) {
+                        CategoryBudgetHelper.suggestLastMonthBudget(transactions, category)
+                    }
+                    val currentText = inputMap[category].orEmpty()
+
+                    Card(
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = CategoryBudgetHelper.getCategoryIcon(category),
+                                            contentDescription = category,
+                                            modifier = Modifier.size(18.dp),
+                                            tint = MaterialTheme.colorScheme.onSecondaryContainer
+                                        )
+                                    }
+                                }
+                                Text(
+                                    category,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                OutlinedTextField(
+                                    value = currentText,
+                                    onValueChange = { raw ->
+                                        inputMap[category] = raw.filter { it.isDigit() }
+                                    },
+                                    modifier = Modifier.width(160.dp),
+                                    singleLine = true,
+                                    prefix = { Text("Rp ") },
+                                    placeholder = { Text("Tanpa batas", style = MaterialTheme.typography.labelSmall) },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    shape = RoundedCornerShape(12.dp)
+                                )
+                            }
+
+                            if (suggested > 0L) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End
+                                ) {
+                                    AssistChip(
+                                        onClick = { inputMap[category] = suggested.toString() },
+                                        label = {
+                                            Text(
+                                                "Saran bulan lalu: ${formatRupiah(suggested)}",
+                                                style = MaterialTheme.typography.labelSmall
+                                            )
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Button(
+                onClick = {
+                    val result = linkedMapOf<String, Long>()
+                    allCategories.forEach { cat ->
+                        val amount = inputMap[cat]?.toLongOrNull() ?: 0L
+                        if (amount > 0L) {
+                            result[cat] = amount
+                        }
+                    }
+                    onSaveBudgets(result)
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Text("Simpan Anggaran", fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+@Composable
+fun WalletsTab(
+    modifier: Modifier = Modifier,
+    wallets: List<WalletEntity>,
+    onAddWallet: (String, String, Long) -> Unit,
+    onUpdateBalance: (WalletEntity, Long) -> Unit,
+    onDeleteWallet: (WalletEntity) -> Unit
+) {
+    var showAddDialog by remember { mutableStateOf(false) }
+    var editingWallet by remember { mutableStateOf<WalletEntity?>(null) }
+
+    LazyColumn(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Column {
+                Text("Dompet, E-Wallet & ATM", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text(
+                    "Atur sendiri saldo DANA, ShopeePay, SeaBank, ATM, atau Tunai",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        item {
+            Button(
+                onClick = { showAddDialog = true },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Icon(Icons.Rounded.Add, contentDescription = null)
+                Spacer(Modifier.width(6.dp))
+                Text("Tambah Akun E-Wallet / ATM Baru")
+            }
+        }
+
+        items(wallets, key = { it.id }) { wallet ->
+            ElevatedCard(
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(wallet.name, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            when (wallet.type) {
+                                "EWALLET" -> "E-Wallet"
+                                "BANK" -> "Bank / ATM"
+                                else -> "Uang Tunai"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            formatRupiah(wallet.balance),
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    FilledTonalIconButton(onClick = { editingWallet = wallet }) {
+                        Icon(Icons.Rounded.Edit, contentDescription = "Ubah Saldo")
+                    }
+                    Spacer(Modifier.width(4.dp))
+                    IconButton(onClick = { onDeleteWallet(wallet) }) {
+                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Hapus Akun")
+                    }
+                }
+            }
+        }
+
+        item { Spacer(modifier = Modifier.height(24.dp)) }
+    }
+
+    if (showAddDialog) {
+        var name by remember { mutableStateOf("") }
+        var type by remember { mutableStateOf("EWALLET") }
+        var balanceStr by remember { mutableStateOf("") }
+
+        AlertDialog(
+            onDismissRequest = { showAddDialog = false },
+            title = { Text("Tambah Dompet / ATM") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        label = { Text("Nama (cth: GoPay, BRI, OVO)") },
+                        singleLine = true
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(selected = type == "EWALLET", onClick = { type = "EWALLET" }, label = { Text("E-Wallet") })
+                        FilterChip(selected = type == "BANK", onClick = { type = "BANK" }, label = { Text("Bank/ATM") })
+                        FilterChip(selected = type == "CASH", onClick = { type = "CASH" }, label = { Text("Tunai") })
+                    }
+                    OutlinedTextField(
+                        value = balanceStr,
+                        onValueChange = { balanceStr = it.filter { c -> c.isDigit() } },
+                        label = { Text("Saldo Saat Ini (Rp)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = name.isNotBlank(),
+                    onClick = {
+                        onAddWallet(name.trim(), type, balanceStr.toLongOrNull() ?: 0L)
+                        showAddDialog = false
+                    }
+                ) { Text("Simpan") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddDialog = false }) { Text("Batal") }
+            }
+        )
+    }
+
+    editingWallet?.let { wallet ->
+        var newBalanceStr by remember { mutableStateOf(wallet.balance.toString()) }
+        AlertDialog(
+            onDismissRequest = { editingWallet = null },
+            title = { Text("Atur Saldo ${wallet.name}") },
+            text = {
+                OutlinedTextField(
+                    value = newBalanceStr,
+                    onValueChange = { newBalanceStr = it.filter { c -> c.isDigit() } },
+                    label = { Text("Nominal Saldo Baru (Rp)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    onUpdateBalance(wallet, newBalanceStr.toLongOrNull() ?: 0L)
+                    editingWallet = null
+                }) { Text("Perbarui") }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingWallet = null }) { Text("Batal") }
+            }
+        )
+    }
+}
+
+@Composable
+fun SavingsTab(
+    modifier: Modifier = Modifier,
+    goals: List<SavingsGoalEntity>,
+    wallets: List<WalletEntity>,
+    onCreateGoal: (String, Long, Boolean, Int) -> Unit,
+    onToggleReminder: (SavingsGoalEntity, Boolean) -> Unit,
+    onUpdateInterval: (SavingsGoalEntity, Int) -> Unit,
+    onDepositToGoal: (SavingsGoalEntity, Long, WalletEntity) -> Unit,
+    onDeleteGoal: (SavingsGoalEntity) -> Unit
+) {
+    var showCreateDialog by remember { mutableStateOf(false) }
+    var depositGoal by remember { mutableStateOf<SavingsGoalEntity?>(null) }
+    var editScheduleGoal by remember { mutableStateOf<SavingsGoalEntity?>(null) }
+
+    LazyColumn(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Column {
+                Text("Program Menabung", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text(
+                    "Sisihkan dana dari E-Wallet, ATM, atau Tunai dengan jadwal pengingat fleksibel",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        item {
+            Button(
+                onClick = { showCreateDialog = true },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Icon(Icons.Rounded.Add, contentDescription = null)
+                Spacer(Modifier.width(6.dp))
+                Text("Buat Target Tabungan Baru")
+            }
+        }
+
+        items(goals, key = { it.id }) { goal ->
+            val progress = if (goal.targetAmount > 0) {
+                (goal.currentAmount.toFloat() / goal.targetAmount.toFloat()).coerceIn(0f, 1f)
+            } else 0f
+
+            ElevatedCard(
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(goal.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        IconButton(onClick = { onDeleteGoal(goal) }) {
+                            Icon(Icons.Rounded.DeleteOutline, contentDescription = "Hapus Target")
+                        }
+                    }
+
+                    Text(
+                        "${formatRupiah(goal.currentAmount)} / ${formatRupiah(goal.targetAmount)} (${(progress * 100).toInt()}%)",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+
+                    LinearProgressIndicator(
+                        progress = { progress },
+                        modifier = Modifier.fillMaxWidth().height(8.dp)
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                if (goal.reminderEnabled) Icons.Rounded.NotificationsActive else Icons.Rounded.NotificationsOff,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Column {
+                                Text("Pengingat", style = MaterialTheme.typography.labelMedium)
+                                Text(
+                                    formatReminderSchedule(goal.reminderIntervalDays),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            Switch(
+                                checked = goal.reminderEnabled,
+                                onCheckedChange = { onToggleReminder(goal, it) }
+                            )
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedButton(
+                                onClick = { editScheduleGoal = goal },
+                                contentPadding = PaddingValues(horizontal = 10.dp)
+                            ) {
+                                Icon(Icons.Rounded.Schedule, contentDescription = "Ubah Jadwal", modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Jadwal", style = MaterialTheme.typography.labelMedium)
+                            }
+                            FilledTonalButton(
+                                onClick = { depositGoal = goal },
+                                enabled = wallets.isNotEmpty()
+                            ) {
+                                Text("+ Setor")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item { Spacer(modifier = Modifier.height(24.dp)) }
+    }
+
+    if (showCreateDialog) {
+        var title by remember { mutableStateOf("") }
+        var targetStr by remember { mutableStateOf("") }
+        var reminderEnabled by remember { mutableStateOf(true) }
+        var selectedMode by remember { mutableIntStateOf(1) }
+        var customDaysStr by remember { mutableStateOf("3") }
+
+        val finalIntervalDays = if (selectedMode == -1) {
+            (customDaysStr.toIntOrNull() ?: 1).coerceAtLeast(1)
+        } else {
+            selectedMode
+        }
+
+        AlertDialog(
+            onDismissRequest = { showCreateDialog = false },
+            title = { Text("Target Tabungan Baru") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = title,
+                        onValueChange = { title = it },
+                        label = { Text("Nama Target (cth: Modal Usaha, Dana Darurat)") },
+                        singleLine = true
+                    )
+                    OutlinedTextField(
+                        value = targetStr,
+                        onValueChange = { targetStr = it.filter { c -> c.isDigit() } },
+                        label = { Text("Target Nominal (Rp)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = reminderEnabled, onCheckedChange = { reminderEnabled = it })
+                        Text("Aktifkan pengingat menabung", style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (reminderEnabled) {
+                        Text("Frekuensi Pengingat:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            item {
+                                FilterChip(
+                                    selected = selectedMode == 1,
+                                    onClick = { selectedMode = 1 },
+                                    label = { Text("Harian") }
+                                )
+                            }
+                            item {
+                                FilterChip(
+                                    selected = selectedMode == 7,
+                                    onClick = { selectedMode = 7 },
+                                    label = { Text("Mingguan") }
+                                )
+                            }
+                            item {
+                                FilterChip(
+                                    selected = selectedMode == 30,
+                                    onClick = { selectedMode = 30 },
+                                    label = { Text("Bulanan") }
+                                )
+                            }
+                            item {
+                                FilterChip(
+                                    selected = selectedMode == -1,
+                                    onClick = { selectedMode = -1 },
+                                    label = { Text("Custom") }
+                                )
+                            }
+                        }
+                        if (selectedMode == -1) {
+                            OutlinedTextField(
+                                value = customDaysStr,
+                                onValueChange = { customDaysStr = it.filter { c -> c.isDigit() } },
+                                label = { Text("Nabung berapa hari sekali? (cth: 3)") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                singleLine = true
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                val isCustomValid = selectedMode != -1 || (customDaysStr.toIntOrNull() ?: 0) >= 1
+                Button(
+                    enabled = title.isNotBlank() && (targetStr.toLongOrNull() ?: 0L) > 0L && isCustomValid,
+                    onClick = {
+                        onCreateGoal(title.trim(), targetStr.toLongOrNull() ?: 0L, reminderEnabled, finalIntervalDays)
+                        showCreateDialog = false
+                    }
+                ) { Text("Buat") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreateDialog = false }) { Text("Batal") }
+            }
+        )
+    }
+
+    editScheduleGoal?.let { goal ->
+        val initialMode = when (goal.reminderIntervalDays) {
+            1 -> 1
+            7 -> 7
+            30 -> 30
+            else -> -1
+        }
+        var selectedMode by remember { mutableIntStateOf(initialMode) }
+        var customDaysStr by remember {
+            mutableStateOf(if (initialMode == -1) goal.reminderIntervalDays.toString() else "3")
+        }
+
+        val finalIntervalDays = if (selectedMode == -1) {
+            (customDaysStr.toIntOrNull() ?: 1).coerceAtLeast(1)
+        } else {
+            selectedMode
+        }
+
+        AlertDialog(
+            onDismissRequest = { editScheduleGoal = null },
+            title = { Text("Atur Jadwal ${goal.title}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Pilih seberapa sering ingin diingatkan:", style = MaterialTheme.typography.bodySmall)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        item {
+                            FilterChip(
+                                selected = selectedMode == 1,
+                                onClick = { selectedMode = 1 },
+                                label = { Text("Harian") }
+                            )
+                        }
+                        item {
+                            FilterChip(
+                                selected = selectedMode == 7,
+                                onClick = { selectedMode = 7 },
+                                label = { Text("Mingguan") }
+                            )
+                        }
+                        item {
+                            FilterChip(
+                                selected = selectedMode == 30,
+                                onClick = { selectedMode = 30 },
+                                label = { Text("Bulanan") }
+                            )
+                        }
+                        item {
+                            FilterChip(
+                                selected = selectedMode == -1,
+                                onClick = { selectedMode = -1 },
+                                label = { Text("Custom") }
+                            )
+                        }
+                    }
+                    if (selectedMode == -1) {
+                        OutlinedTextField(
+                            value = customDaysStr,
+                            onValueChange = { customDaysStr = it.filter { c -> c.isDigit() } },
+                            label = { Text("Nabung berapa hari sekali? (cth: 3)") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                val isCustomValid = selectedMode != -1 || (customDaysStr.toIntOrNull() ?: 0) >= 1
+                Button(
+                    enabled = isCustomValid,
+                    onClick = {
+                        onUpdateInterval(goal, finalIntervalDays)
+                        editScheduleGoal = null
+                    }
+                ) { Text("Simpan") }
+            },
+            dismissButton = {
+                TextButton(onClick = { editScheduleGoal = null }) { Text("Batal") }
+            }
+        )
+    }
+
+    depositGoal?.let { goal ->
+        var amountStr by remember { mutableStateOf("") }
+        var chosenWallet by remember { mutableStateOf(wallets.firstOrNull()) }
+
+        AlertDialog(
+            onDismissRequest = { depositGoal = null },
+            title = { Text("Setor ke ${goal.title}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = amountStr,
+                        onValueChange = { amountStr = it.filter { c -> c.isDigit() } },
+                        label = { Text("Nominal Tabungan (Rp)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true
+                    )
+                    Text("Ambil dana dari:", style = MaterialTheme.typography.labelMedium)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(wallets, key = { it.id }) { wallet ->
+                            FilterChip(
+                                selected = chosenWallet?.id == wallet.id,
+                                onClick = { chosenWallet = wallet },
+                                label = { Text("${wallet.name} (${formatRupiah(wallet.balance)})") }
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                val amt = amountStr.toLongOrNull() ?: 0L
+                val w = chosenWallet
+                Button(
+                    enabled = amt > 0L && w != null,
+                    onClick = {
+                        if (w != null) {
+                            onDepositToGoal(goal, amt, w)
+                            depositGoal = null
+                        }
+                    }
+                ) { Text("Tabung Sekarang") }
+            },
+            dismissButton = {
+                TextButton(onClick = { depositGoal = null }) { Text("Batal") }
+            }
+        )
+    }
+}
+
+fun formatReminderSchedule(days: Int): String = when (days) {
+    1 -> "Harian (tiap hari)"
+    7 -> "Mingguan (tiap 7 hari)"
+    30 -> "Bulanan (tiap 30 hari)"
+    else -> "Tiap $days hari sekali"
+}
+
+@Composable
+fun TransactionRow(item: TransactionEntity, onDelete: () -> Unit) {
+    val isIncome = item.type == "INCOME"
+    val dateStr = remember(item.timestamp) {
+        SimpleDateFormat("dd MMM yyyy, HH:mm", Locale("id", "ID")).format(Date(item.timestamp))
+    }
+
+    val badgeIcon = remember(item.category, item.title, item.type) {
+        val combined = "${item.category} ${item.title}".lowercase(Locale.getDefault())
+        when {
+            listOf("makan", "minum", "nasi", "goreng", "mie", "ayam", "bakso", "soto", "kopi", "teh", "jajan", "warung", "kantin", "snack", "food")
+                .any { combined.contains(it) } -> Icons.Rounded.Restaurant
+            listOf("transport", "bensin", "pertalite", "pertamax", "gojek", "grab", "ojek", "parkir", "bus", "kereta", "tol")
+                .any { combined.contains(it) } -> Icons.Rounded.DirectionsCar
+            listOf("belanja", "indomaret", "alfamart", "shopee", "tokopedia", "baju", "sabun", "supermarket")
+                .any { combined.contains(it) } -> Icons.Rounded.ShoppingBag
+            listOf("tagihan", "listrik", "token", "pulsa", "kuota", "internet", "wifi", "air", "pdam", "kos")
+                .any { combined.contains(it) } -> Icons.Rounded.ReceiptLong
+            item.category.equals("Tabungan", ignoreCase = true) || combined.contains("nabung") -> Icons.Rounded.Savings
+            item.category.equals("Transfer", ignoreCase = true) || combined.contains("transfer") -> Icons.Rounded.SwapHoriz
+            isIncome -> Icons.Rounded.Payments
+            else -> CategoryBudgetHelper.getCategoryIcon(item.category)
+        }
+    }
+
+    Card(
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(item.title, fontWeight = FontWeight.SemiBold)
+                Text(
+                    "${item.walletName} • ${
