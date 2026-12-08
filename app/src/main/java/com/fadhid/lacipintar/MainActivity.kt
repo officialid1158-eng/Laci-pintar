@@ -36,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -44,6 +45,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import com.fadhid.lacipintar.ai.GeminiAiService
@@ -64,7 +66,7 @@ import java.util.*
 
 private object DevMeta {
     const val APP_NAME = "Laci Pintar"
-    const val APP_VERSION = "3.0.0 (Android 10+)"
+    const val APP_VERSION = "3.1.0 (Android 10+)"
     const val DEVELOPER_NAME = "Muhammad Firman Fadhlullah"
     const val EMAIL = "officialid1158@gmail.com"
     const val IG_PRIMARY = "zad.f__"
@@ -115,6 +117,7 @@ fun LaciPintarApp() {
     }
     var commandText by remember { mutableStateOf("") }
     var isLoading by remember { mutableStateOf(false) }
+    var showWidgetDialog by remember { mutableStateOf(false) }
     var showDeveloperDialog by remember { mutableStateOf(false) }
     var showBackupDialog by remember { mutableStateOf(false) }
     var showLimitDialog by remember { mutableStateOf(false) }
@@ -132,6 +135,7 @@ fun LaciPintarApp() {
             defaults.forEach { walletDao.insertWallet(it) }
             prefs.edit().putBoolean("wallets_initialized", true).apply()
         }
+        ExpenseWidgetProvider.updateAllWidgets(context)
     }
 
     LaunchedEffect(wallets) {
@@ -264,6 +268,7 @@ fun LaciPintarApp() {
                     }
                     prefs.edit().putBoolean("wallets_initialized", true).apply()
                     DailyReminderWorker.scheduleDailyCheck(context)
+                    ExpenseWidgetProvider.updateAllWidgets(context)
 
                     Toast.makeText(
                         context,
@@ -377,6 +382,7 @@ fun LaciPintarApp() {
             walletDao.updateWallet(targetWallet.copy(balance = updatedBalance))
         }
         checkBudgetAlerts(entity)
+        ExpenseWidgetProvider.updateAllWidgets(context)
     }
 
     suspend fun deleteTransactionAndRevertWallet(entity: TransactionEntity) {
@@ -391,6 +397,7 @@ fun LaciPintarApp() {
             }
             walletDao.updateWallet(targetWallet.copy(balance = revertedBalance))
         }
+        ExpenseWidgetProvider.updateAllWidgets(context)
     }
 
     fun executeTextCommand(rawCommand: String, fromVoice: Boolean = false) {
@@ -491,15 +498,25 @@ fun LaciPintarApp() {
             TopAppBar(
                 title = {
                     Column {
-                        Text(DevMeta.APP_NAME, fontWeight = FontWeight.Bold)
+                        Text(
+                            DevMeta.APP_NAME,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                         Text(
                             "Smart Offline Cashflow, E-Wallet & Savings",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 },
                 actions = {
+                    IconButton(onClick = { showWidgetDialog = true }) {
+                        Icon(Icons.Rounded.Widgets, contentDescription = "Pengaturan Widget")
+                    }
                     IconButton(onClick = { showBackupDialog = true }) {
                         Icon(Icons.Rounded.SaveAlt, contentDescription = "Backup & Laporan")
                     }
@@ -650,6 +667,7 @@ fun LaciPintarApp() {
                                 walletName = sourceWallet.name
                             )
                         )
+                        ExpenseWidgetProvider.updateAllWidgets(context)
                         Toast.makeText(
                             context,
                             "Berhasil nabung ${formatRupiah(amount)} dari ${sourceWallet.name}",
@@ -662,6 +680,14 @@ fun LaciPintarApp() {
                 }
             )
         }
+    }
+
+    if (showWidgetDialog) {
+        WidgetSettingsDialog(
+            context = context,
+            transactions = transactions,
+            onDismiss = { showWidgetDialog = false }
+        )
     }
 
     if (showCategoryBudgetSheet) {
@@ -798,6 +824,226 @@ fun LaciPintarApp() {
             context = context,
             onDismiss = { showDeveloperDialog = false }
         )
+    }
+}
+
+@Composable
+fun WidgetSettingsDialog(
+    context: Context,
+    transactions: List<TransactionEntity>,
+    onDismiss: () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var previewMode by remember { mutableIntStateOf(1) } // 0 = 2x2, 1 = 4x2, 2 = 4x3
+    var hasCustomBg by remember { mutableStateOf(ExpenseWidgetHelper.hasCustomBackground(context)) }
+    var overlayAlpha by remember { mutableFloatStateOf(ExpenseWidgetHelper.getOverlayAlpha(context)) }
+    var refreshTick by remember { mutableIntStateOf(0) }
+    var isSavingPhoto by remember { mutableStateOf(false) }
+
+    val widgetPhotoLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                isSavingPhoto = true
+                val ok = ExpenseWidgetHelper.saveCustomBackground(context, uri)
+                isSavingPhoto = false
+                if (ok) {
+                    hasCustomBg = true
+                    refreshTick++
+                    Toast.makeText(context, "Foto latar widget diperbarui!", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(context, "Gagal memuat foto widget", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    val previewBitmap = remember(previewMode, hasCustomBg, overlayAlpha, refreshTick, transactions) {
+        val (wDp, hDp) = when (previewMode) {
+            0 -> 165 to 165
+            2 -> 320 to 230
+            else -> 320 to 155
+        }
+        ExpenseWidgetHelper.renderWidgetBitmap(
+            context = context,
+            widthDp = wDp,
+            heightDp = hDp,
+            transactions = transactions
+        ).asImageBitmap()
+    }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(28.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 6.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier.size(38.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Widgets,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Kustomisasi Widget",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Grafik donat & foto latar home screen",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                // Pilihan Ukuran Pratinjau
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = previewMode == 0,
+                        onClick = { previewMode = 0 },
+                        label = { Text("2×2") },
+                        modifier = Modifier.weight(1f)
+                    )
+                    FilterChip(
+                        selected = previewMode == 1,
+                        onClick = { previewMode = 1 },
+                        label = { Text("4×2") },
+                        modifier = Modifier.weight(1f)
+                    )
+                    FilterChip(
+                        selected = previewMode == 2,
+                        onClick = { previewMode = 2 },
+                        label = { Text("4×3") },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                // Kotak Live Preview
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp)
+                    ) {
+                        Image(
+                            bitmap = previewBitmap,
+                            contentDescription = "Pratinjau Widget",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 120.dp, max = 195.dp)
+                        )
+                    }
+                }
+
+                if (isSavingPhoto) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+
+                // Tombol Pilih Foto & Reset
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilledTonalButton(
+                        onClick = {
+                            widgetPhotoLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        enabled = !isSavingPhoto,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Pilih Foto")
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            ExpenseWidgetHelper.clearCustomBackground(context)
+                            hasCustomBg = false
+                            refreshTick++
+                            Toast.makeText(context, "Latar widget dikembalikan ke default", Toast.LENGTH_SHORT).show()
+                        },
+                        enabled = hasCustomBg && !isSavingPhoto,
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Reset")
+                    }
+                }
+
+                // Slider Tingkat Gelap Latar jika memakai foto custom
+                if (hasCustomBg) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Tingkat Gelap Latar: ${(overlayAlpha * 100).toInt()}%",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Slider(
+                            value = overlayAlpha,
+                            onValueChange = { newVal ->
+                                overlayAlpha = newVal
+                                ExpenseWidgetHelper.setOverlayAlpha(context, newVal)
+                                refreshTick++
+                            },
+                            valueRange = 0.20f..0.88f
+                        )
+                    }
+                }
+
+                Text(
+                    text = "Cara pasang: Tekan & tahan area kosong di layar utama HP → pilih Widget → cari Laci Pintar (2×2, 4×2, atau 4×3).",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Button(
+                    onClick = onDismiss,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(46.dp)
+                ) {
+                    Text("Tutup", fontWeight = FontWeight.Bold)
+                }
+            }
+        }
     }
 }
 
