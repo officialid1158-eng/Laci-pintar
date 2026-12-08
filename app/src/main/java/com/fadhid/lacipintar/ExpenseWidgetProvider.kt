@@ -3,6 +3,7 @@ package com.fadhid.lacipintar
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -47,7 +48,7 @@ open class ExpenseWidgetProvider : AppWidgetProvider() {
         appWidgetIds: IntArray
     ) {
         if (appWidgetIds.isEmpty()) return
-        refreshWidgetsAsync(context, appWidgetManager, appWidgetIds)
+        refreshWidgetsAsync(context, appWidgetManager, appWidgetIds, goAsync())
     }
 
     override fun onAppWidgetOptionsChanged(
@@ -56,7 +57,7 @@ open class ExpenseWidgetProvider : AppWidgetProvider() {
         appWidgetId: Int,
         newOptions: Bundle
     ) {
-        refreshWidgetsAsync(context, appWidgetManager, intArrayOf(appWidgetId))
+        refreshWidgetsAsync(context, appWidgetManager, intArrayOf(appWidgetId), goAsync())
     }
 
     companion object {
@@ -74,16 +75,16 @@ open class ExpenseWidgetProvider : AppWidgetProvider() {
                 ids.forEach { allIds.add(it) }
             }
             if (allIds.isNotEmpty()) {
-                refreshWidgetsAsync(context, appWidgetManager, allIds.toIntArray())
+                refreshWidgetsAsync(context, appWidgetManager, allIds.toIntArray(), null)
             }
         }
 
         private fun refreshWidgetsAsync(
             context: Context,
             appWidgetManager: AppWidgetManager,
-            appWidgetIds: IntArray
+            appWidgetIds: IntArray,
+            pendingResult: BroadcastReceiver.PendingResult?
         ) {
-            val pendingResult = goAsync()
             val appContext = context.applicationContext
             CoroutineScope(Dispatchers.IO).launch {
                 try {
@@ -137,7 +138,7 @@ open class ExpenseWidgetProvider : AppWidgetProvider() {
                         appWidgetManager.updateAppWidget(widgetId, views)
                     }
                 } finally {
-                    pendingResult.finish()
+                    pendingResult?.finish()
                 }
             }
         }
